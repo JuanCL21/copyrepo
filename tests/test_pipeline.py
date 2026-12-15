@@ -83,6 +83,9 @@ async def test_multi_target_pipeline_and_caching(tmp_path: Path) -> None:
             200, json=[{"name": "pyproject.toml"}, {"name": ".github"}]
         )
     )
+    respx.get(url__startswith="https://packages.ecosyste.ms/api/v1/registries/").mock(
+        return_value=httpx.Response(404)
+    )
     respx.get("https://packages.ecosyste.ms/api/v1/packages/lookup").mock(
         return_value=httpx.Response(
             200,
@@ -146,6 +149,9 @@ async def test_graceful_degradation_on_provider_outages(tmp_path: Path) -> None:
     )
     respx.get("https://api.github.com/repos/org/agpl-pdf/contents").mock(
         return_value=httpx.Response(200, json=[{"name": "Dockerfile"}])
+    )
+    respx.get(url__startswith="https://packages.ecosyste.ms/api/v1/registries/").mock(
+        return_value=httpx.Response(404)
     )
     respx.get("https://packages.ecosyste.ms/api/v1/packages/lookup").mock(
         return_value=httpx.Response(429)
@@ -293,3 +299,131 @@ def test_connect_snippets_and_safe_install_merge(tmp_path: Path) -> None:
     updated_toml = toml_cfg.read_text(encoding="utf-8")
     assert "[mcp_servers.other]" in updated_toml
     assert "[mcp_servers.copyrepo]" in updated_toml
+
+
+@respx.mock
+async def test_pipeline_dual_discovery_hydration_and_recency_prerank(
+    tmp_path: Path,
+) -> None:
+    settings = Settings(cache_path=tmp_path / "cache.db", max_concurrency=4)
+
+    # GitHub search returns only a noisy telegram repo (off-domain)
+    respx.get("https://api.github.com/search/repositories").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        **_gh_item("noisy/telegram-voice-bot", 5000, "MIT"),
+                        "description": "Telegram voice call bot",
+                        "topics": ["telegram", "voice"],
+                    }
+                ]
+            },
+        )
+    )
+    # Registry discovers Pycord-Development/pycord directly from query token "py-cord"
+    respx.get(
+        "https://packages.ecosyste.ms/api/v1/registries/pypi.org/packages/py-cord"
+    ).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "ecosystem": "pypi",
+                "name": "py-cord",
+                "downloads": 2_500_000,
+                "dependent_repos_count": 3200,
+                "repository_url": "https://github.com/Pycord-Development/pycord",
+                "latest_release_published_at": "2026-11-30T00:00:00Z",
+            },
+        )
+    )
+    respx.get(url__startswith="https://packages.ecosyste.ms/api/v1/registries/").mock(
+        return_value=httpx.Response(404)
+    )
+    respx.get("https://api.github.com/repos/Pycord-Development/pycord").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                **_gh_item("Pycord-Development/pycord", 4500, "MIT"),
+                "description": "Python Discord API wrapper with voice support",
+                "forks_count": 800,
+                "topics": ["discord", "voice", "python"],
+            },
+        )
+    )
+    respx.get(url__regex=r"^https://api\.github\.com/repos/.+/contents$").mock(
+        return_value=httpx.Response(
+            200, json=[{"name": "pyproject.toml"}, {"name": ".github"}]
+        )
+    )
+    respx.get("https://packages.ecosyste.ms/api/v1/packages/lookup").mock(
+        return_value=httpx.Response(404)
+    )
+    respx.get(url__startswith="https://api.deps.dev/v3/").mock(
+        return_value=httpx.Response(404)
+    )
+
+    request = AuditRequest(
+        targets=[
+            CapabilityTarget(name="discord_voice", queries=["py-cord voice"]),
+        ],
+        stack="python",
+        top_k=2,
+    )
+    result = await run_audit(request, settings=settings, now=NOW)
+    top_repos = result.results[0].top_repos
+    assert len(top_repos) == 2
+    assert top_repos[0].repo.full_name == "Pycord-Development/pycord"
+    assert top_repos[0].package.dependent_repos_count == 3200
+    assert "OFF-DOMAIN" in top_repos[1].flags
+
+
+@respx.mock
+async def test_pipeline_single_stale_fallback_when_fresh_empty(tmp_path: Path) -> None:
+    settings = Settings(cache_path=tmp_path / "cache.db", max_concurrency=4)
+    seen_q: list[str] = []
+
+    def _search_handler(req: httpx.Request) -> httpx.Response:
+        q = req.url.params.get("q", "")
+        seen_q.append(q)
+        if "pushed:>" in q:
+            return httpx.Response(200, json={"items": []})
+        return httpx.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        **_gh_item("legacy/old-tool", 600, "MIT"),
+                        "pushed_at": "2023-01-01T00:00:00Z",
+                    }
+                ]
+            },
+        )
+
+    respx.get("https://api.github.com/search/repositories").mock(
+        side_effect=_search_handler
+    )
+    respx.get(url__startswith="https://packages.ecosyste.ms/api/v1/registries/").mock(
+        return_value=httpx.Response(404)
+    )
+    respx.get(url__regex=r"^https://api\.github\.com/repos/.+/contents$").mock(
+        return_value=httpx.Response(200, json=[{"name": "pyproject.toml"}])
+    )
+    respx.get("https://packages.ecosyste.ms/api/v1/packages/lookup").mock(
+        return_value=httpx.Response(404)
+    )
+    respx.get(url__startswith="https://api.deps.dev/v3/").mock(
+        return_value=httpx.Response(404)
+    )
+
+    request = AuditRequest(
+        targets=[CapabilityTarget(name="niche", queries=["niche-legacy"])],
+        stack="python",
+        max_age_days=540,
+    )
+    result = await run_audit(request, settings=settings, now=NOW)
+    assert any("pushed:>" in q for q in seen_q)
+    assert any("pushed:>" not in q for q in seen_q)
+    assert len(result.results[0].top_repos) == 1
+    assert "STALE" in result.results[0].top_repos[0].flags

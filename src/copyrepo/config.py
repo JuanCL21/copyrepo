@@ -102,7 +102,8 @@ class Settings(BaseModel):
     depsdev_api_base: str = Field(default="https://api.deps.dev/v3")
     ecosystems_api_base: str = Field(default="https://packages.ecosyste.ms/api/v1")
     max_output_chars: int = Field(default=1800, ge=400, le=4000)
-    user_agent: str = Field(default="copyrepo/0.2.0")
+    max_age_days: int = Field(default=540, ge=1)
+    user_agent: str = Field(default="copyrepo/0.3.0")
 
     @classmethod
     def from_env(cls, dotenv_path: Path | None = None) -> Settings:
@@ -144,6 +145,10 @@ class Settings(BaseModel):
                 "COPYREPO_MAX_CONCURRENCY",
                 "REPO_AUDITOR_MAX_CONCURRENCY",
                 default=6,
+            ),
+            max_age_days=_env_int(
+                "COPYREPO_MAX_AGE_DAYS",
+                default=540,
             ),
             log_level=log_level,
         )

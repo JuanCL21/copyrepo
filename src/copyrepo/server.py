@@ -25,6 +25,7 @@ async def audit_capabilities(
     prefer_docker: bool = False,
     top_k: int = 3,
     min_stars: int = 20,
+    max_age_days: int = 540,
     include_archived: bool = False,
 ) -> str:
     """Deterministically discover, enrich, score, and rank open-source repos for 1-5 capabilities.
@@ -41,6 +42,7 @@ async def audit_capabilities(
         prefer_docker=prefer_docker,
         top_k=top_k,
         min_stars=min_stars,
+        max_age_days=max_age_days,
         include_archived=include_archived,
     )
     result = await run_audit(request, settings=settings)

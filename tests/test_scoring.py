@@ -64,12 +64,13 @@ def test_hard_filters() -> None:
 
 def test_weights_sum_and_high_quality_repo() -> None:
     req = _make_request()
-    repo = _make_repo(stars=50000)
+    repo = _make_repo(stars=100_000, forks=12_000)
     sec = SecurityMetrics(scorecard_score=9.0, osv_total_count=0)
     pkg = PackageMetrics(
         ecosystem="pypi",
         package_name="lib",
         downloads_monthly=15_000_000,
+        dependent_repos_count=120_000,
         latest_release_at=NOW - timedelta(days=20),
     )
 
@@ -150,3 +151,119 @@ def test_missing_provider_metrics_degrade_cleanly_and_rank_deterministically() -
 
     ranked = rank_candidates([a, b], top_k=2)
     assert [r.repo.full_name for r in ranked] == ["a/repo", "z/repo"]
+
+
+def test_freshness_hard_filter_and_stale_fallback() -> None:
+    req = _make_request(max_age_days=540)
+    stale_repo = _make_repo(pushed_at=NOW - timedelta(days=600))
+    fresh_repo = _make_repo(pushed_at=NOW - timedelta(days=100))
+
+    assert passes_hard_filters(fresh_repo, req, now=NOW) is True
+    assert passes_hard_filters(stale_repo, req, now=NOW) is False
+    assert (
+        passes_hard_filters(stale_repo, req, now=NOW, used_stale_fallback=True)
+        is True
+    )
+
+
+def test_domain_mismatch_and_operational_risk_flags_and_priority() -> None:
+    from copyrepo.formatter import _format_compact_flags
+
+    req = _make_request(
+        targets=[CapabilityTarget(name="discord_voice", queries=["discord voice bot"])]
+    )
+    bad_repo = _make_repo(
+        full_name="someone/telegram-music-bot",
+        description="Unofficial Telegram userbot with cookie login for voice calls",
+        pushed_at=NOW - timedelta(days=500),
+        license_spdx=None,
+    )
+    scored = score_candidate(
+        "discord_voice",
+        bad_repo,
+        SecurityMetrics(),
+        PackageMetrics(),
+        req,
+        now=NOW,
+        queries=["discord voice bot"],
+    )
+    assert "OFF-DOMAIN" in scored.flags
+    assert "STALE" in scored.flags
+    assert "TOS-RISK" in scored.flags
+    assert "UNOFFICIAL" in scored.flags
+    assert "NO-LIC" in scored.flags
+    assert scored.score.total >= 0.0
+    # Priority: TOS-RISK, OFF-DOMAIN first (max 2)
+    assert _format_compact_flags(scored.flags) == "TOS-RISK,OFF-DOMAIN"
+
+    # Active domain in repo full_name avoids OFF-DOMAIN penalty
+    discord_repo = _make_repo(
+        full_name="org/discord-telegram-bridge",
+        description="Bridge between Discord and Telegram",
+        pushed_at=NOW - timedelta(days=10),
+    )
+    scored_bridge = score_candidate(
+        "discord_voice",
+        discord_repo,
+        SecurityMetrics(),
+        PackageMetrics(),
+        req,
+        now=NOW,
+        queries=["discord voice bot"],
+    )
+    assert "OFF-DOMAIN" not in scored_bridge.flags
+
+
+def test_multiplatform_repo_not_flagged_off_domain_regression() -> None:
+    meet_req = _make_request(
+        targets=[CapabilityTarget(name="google_meet", queries=["google meet bot", "vexa"])]
+    )
+    vexa_repo = _make_repo(
+        full_name="Vexa-ai/vexa",
+        description="Google Meet, Teams and Zoom bot",
+        pushed_at=NOW - timedelta(days=2),
+    )
+    scored_vexa = score_candidate(
+        "google_meet",
+        vexa_repo,
+        SecurityMetrics(),
+        PackageMetrics(),
+        meet_req,
+        now=NOW,
+        queries=["google meet bot", "vexa"],
+    )
+    assert "OFF-DOMAIN" not in scored_vexa.flags
+
+    discord_req = _make_request(
+        targets=[CapabilityTarget(name="discord_voice", queries=["discord voice bot"])]
+    )
+    tg_repo = _make_repo(
+        full_name="org/music-bot",
+        description="Telegram voice call music bot",
+        pushed_at=NOW - timedelta(days=2),
+    )
+    neutral_repo = _make_repo(
+        full_name="org/music-bot",
+        description="Voice call music bot",
+        pushed_at=NOW - timedelta(days=2),
+    )
+    scored_tg = score_candidate(
+        "discord_voice",
+        tg_repo,
+        SecurityMetrics(),
+        PackageMetrics(),
+        discord_req,
+        now=NOW,
+        queries=["discord voice bot"],
+    )
+    scored_neutral = score_candidate(
+        "discord_voice",
+        neutral_repo,
+        SecurityMetrics(),
+        PackageMetrics(),
+        discord_req,
+        now=NOW,
+        queries=["discord voice bot"],
+    )
+    assert "OFF-DOMAIN" in scored_tg.flags
+    assert round(scored_neutral.score.total - scored_tg.score.total, 1) == 25.0

@@ -344,6 +344,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Minimum GitHub stars filter (default: 20).",
     )
     audit_p.add_argument(
+        "--max-age-days",
+        type=int,
+        default=540,
+        help="Maximum days since last push before filtering/fallback (default: 540).",
+    )
+    audit_p.add_argument(
         "--include-archived",
         action="store_true",
         help="Include archived repositories.",
@@ -413,6 +419,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             prefer_docker=args.prefer_docker,
             top_k=args.top_k,
             min_stars=args.min_stars,
+            max_age_days=args.max_age_days,
             include_archived=args.include_archived,
             use_cache=not args.no_cache,
         )

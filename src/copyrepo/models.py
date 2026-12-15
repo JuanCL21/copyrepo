@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 IntegrationMode = Literal["Package", "Docker", "CLI", "Source-Only"]
 
@@ -48,6 +48,7 @@ class AuditRequest(BaseModel):
     prefer_docker: bool = Field(default=False)
     top_k: int = Field(default=3, ge=1, le=5)
     min_stars: int = Field(default=20, ge=0)
+    max_age_days: int = Field(default=540, ge=1)
     include_archived: bool = Field(default=False)
     use_cache: bool = Field(default=True)
 
@@ -91,6 +92,26 @@ class RepoCandidate(BaseModel):
     topics: list[str] = Field(default_factory=list)
     hygiene: RepoHygiene = Field(default_factory=RepoHygiene)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_count_aliases(cls, data: object) -> object:
+        if isinstance(data, dict):
+            updated = dict(data)
+            if "forks" not in updated and "forks_count" in updated:
+                updated["forks"] = updated["forks_count"]
+            if "open_issues" not in updated and "open_issues_count" in updated:
+                updated["open_issues"] = updated["open_issues_count"]
+            return updated
+        return data
+
+    @property
+    def forks_count(self) -> int:
+        return self.forks
+
+    @property
+    def open_issues_count(self) -> int:
+        return self.open_issues
+
 
 class SecurityMetrics(BaseModel):
     """Security and license signals fetched from deps.dev."""
@@ -108,6 +129,7 @@ class PackageMetrics(BaseModel):
     ecosystem: str | None = None
     package_name: str | None = None
     downloads_monthly: int | None = Field(default=None, ge=0)
+    dependent_repos_count: int | None = Field(default=None, ge=0)
     latest_release_at: datetime | None = None
     registry_url: str | None = None
 

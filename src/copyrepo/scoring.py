@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime, timezone
 
 from copyrepo.models import (
@@ -32,6 +33,34 @@ _PERMISSIVE_LICENSES = frozenset(
 )
 
 _WEAK_COPYLEFT_PREFIXES = ("MPL-", "LGPL-", "EPL-", "CDDL-", "EUPL-")
+
+COMPETING_DOMAINS: frozenset[str] = frozenset(
+    {
+        "telegram",
+        "whatsapp",
+        "discord",
+        "slack",
+        "messenger",
+        "instagram",
+        "tiktok",
+        "twitter",
+        "wechat",
+        "signal",
+        "teams",
+        "zoom",
+        "meet",
+    }
+)
+
+_TOS_RISK_RE = re.compile(
+    r"\b(self[\s-]?bot|user[\s-]?bot|fbchat|cookie[\s-]?login|session[\s-]?hijack|account[\s-]?automation|bypass[\s-]?captcha|scrape[\s-]?dm)\b",
+    re.IGNORECASE,
+)
+
+_UNOFFICIAL_RE = re.compile(
+    r"\b(unofficial|reverse[\s-]?engineered|private[\s-]?api|web[\s-]?scraper)\b",
+    re.IGNORECASE,
+)
 
 _STACK_ALIASES: dict[str, set[str]] = {
     "python": {"python", "py", "pypi"},
@@ -70,7 +99,20 @@ def _days_since(dt: datetime | None, now: datetime) -> float | None:
     return max(0.0, (now - aware).total_seconds() / 86400.0)
 
 
-def passes_hard_filters(repo: RepoCandidate, request: AuditRequest) -> bool:
+def _age_days(dt: datetime | None, now: datetime) -> int:
+    if dt is None:
+        return 9999
+    aware = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    return max(0, (now - aware).days)
+
+
+def passes_hard_filters(
+    repo: RepoCandidate,
+    request: AuditRequest,
+    *,
+    now: datetime | None = None,
+    used_stale_fallback: bool = False,
+) -> bool:
     """Return True if a repository passes mandatory non-negotiable filters."""
     if repo.disabled:
         return False
@@ -78,6 +120,10 @@ def passes_hard_filters(repo: RepoCandidate, request: AuditRequest) -> bool:
         return False
     if repo.stars < request.min_stars:
         return False
+    if not used_stale_fallback:
+        ref_now = _utc_now(now)
+        if _age_days(repo.pushed_at, ref_now) > request.max_age_days:
+            return False
     return True
 
 
@@ -159,16 +205,23 @@ def _score_maintenance(
 
 
 def _score_adoption(repo: RepoCandidate, package: PackageMetrics) -> float:
-    """Adoption & traction score (0-30)."""
-    star_pts = min(18.0, math.log10(max(repo.stars, 1)) * 4.0)
+    """Daily-usage adoption & traction score (0-30)."""
+    dl_norm = min(1.0, math.log10((package.downloads_monthly or 0) + 1) / 7.0)
+    dep_norm = min(1.0, math.log10((package.dependent_repos_count or 0) + 1) / 5.0)
+    fork_norm = min(1.0, math.log10(max(repo.forks_count, 0) + 1) / 4.0)
+    star_norm = min(1.0, math.log10(max(repo.stars, 0) + 1) / 5.0)
 
-    if package.downloads_monthly is not None and package.downloads_monthly > 0:
-        dl_pts = min(12.0, math.log10(package.downloads_monthly) * 1.7)
+    if package.downloads_monthly is not None or package.dependent_repos_count is not None:
+        adoption_norm = (
+            (0.45 * dl_norm)
+            + (0.30 * dep_norm)
+            + (0.15 * fork_norm)
+            + (0.10 * star_norm)
+        )
     else:
-        # Neutral fallback when package download telemetry is unavailable.
-        dl_pts = min(8.0, math.log10(max(repo.stars, 1)) * 1.8)
+        adoption_norm = (0.55 * fork_norm) + (0.45 * star_norm)
 
-    return round(min(30.0, star_pts + dl_pts), 2)
+    return round(min(30.0, max(0.0, adoption_norm * 30.0)), 2)
 
 
 def _score_integration_fit(
@@ -250,6 +303,7 @@ def score_candidate(
     package: PackageMetrics,
     request: AuditRequest,
     now: datetime | None = None,
+    queries: list[str] | None = None,
 ) -> ScoredRepo:
     """Compute deterministic 0-100 score and metadata flags for a single candidate."""
     ref_now = _utc_now(now)
@@ -272,9 +326,43 @@ def score_candidate(
         effective_license, agpl_flagged, security, request, flags
     )
 
-    total = round(
-        min(100.0, maintenance + adoption + integration_fit + legal_security), 1
+    penalty = 0.0
+    repo_text = (
+        f"{repo.full_name} {repo.description or ''} {' '.join(repo.topics)}"
+        .lower()
+        .replace("_", " ")
     )
+
+    # Domain mismatch penalty
+    target_text = f"{target_name} {' '.join(queries or [])}".lower().replace("_", " ")
+    active_domains = {
+        d for d in COMPETING_DOMAINS if re.search(rf"\b{re.escape(d)}\b", target_text)
+    }
+    if active_domains:
+        foreign_domains = COMPETING_DOMAINS - active_domains
+        if any(
+            re.search(rf"\b{re.escape(d)}\b", repo_text) for d in foreign_domains
+        ) and not any(
+            re.search(rf"\b{re.escape(a)}\b", repo_text) for a in active_domains
+        ):
+            penalty += 25.0
+            flags.append("OFF-DOMAIN")
+
+    # Operational risk & anti-ban flags
+    if _age_days(repo.pushed_at, ref_now) > 365:
+        flags.append("STALE")
+        penalty += 15.0
+
+    if _TOS_RISK_RE.search(repo_text):
+        flags.append("TOS-RISK")
+        penalty += 25.0
+
+    if _UNOFFICIAL_RE.search(repo_text):
+        flags.append("UNOFFICIAL")
+        penalty += 8.0
+
+    raw_total = maintenance + adoption + integration_fit + legal_security - penalty
+    total = round(max(0.0, min(100.0, raw_total)), 1)
 
     return ScoredRepo(
         target_name=target_name,

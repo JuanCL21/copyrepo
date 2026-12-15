@@ -12,6 +12,24 @@ _PROMPT_HEADER = (
     "implementation plan and stop for approval:\n"
 )
 
+_COMPACT_FLAG_PRIORITY: tuple[str, ...] = (
+    "TOS-RISK",
+    "OFF-DOMAIN",
+    "STALE",
+    "NO-LIC",
+    "AGPL",
+    "UNOFFICIAL",
+)
+
+
+def _format_compact_flags(flags: list[str]) -> str:
+    if not flags:
+        return "-"
+    unique = list(dict.fromkeys(flags))
+    rank = {flag: idx for idx, flag in enumerate(_COMPACT_FLAG_PRIORITY)}
+    ordered = sorted(unique, key=lambda f: (rank.get(f, len(_COMPACT_FLAG_PRIORITY)), f))
+    return ",".join(ordered[:2])
+
 
 def _fmt_num(value: int | None) -> str:
     if value is None:
@@ -150,8 +168,7 @@ def _render_variant(
             cells.append(_fmt_age(item.repo.pushed_at, ref_now))
         cells.extend([_fmt_sec(item), _fmt_license(item.effective_license)])
         if include_flags:
-            flags = ",".join(item.flags[:2]) if item.flags else "-"
-            cells.append(_truncate(flags, 10))
+            cells.append(_format_compact_flags(item.flags))
         return "|" + "|".join(cells) + "|"
 
     # Round-robin prioritize rank 0 across all targets, then rank 1, etc.

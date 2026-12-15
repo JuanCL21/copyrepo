@@ -305,3 +305,121 @@ async def test_ecosystems_lookup_with_mailto_and_errors(settings: Settings) -> N
 
         _, warn_to = await eco.lookup_package("org/slow")
         assert warn_to == "ecosystems:timeout"
+
+
+@respx.mock
+async def test_github_freshness_injection_and_get_repo_cache(settings: Settings) -> None:
+    from datetime import datetime, timezone
+
+    seen_queries: list[str] = []
+
+    def _search_handler(request: httpx.Request) -> httpx.Response:
+        seen_queries.append(request.url.params.get("q", ""))
+        return httpx.Response(200, json={"items": []})
+
+    respx.get("https://api.github.com/search/repositories").mock(
+        side_effect=_search_handler
+    )
+    repo_route = respx.get("https://api.github.com/repos/Pycord-Development/pycord").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "full_name": "Pycord-Development/pycord",
+                "html_url": "https://github.com/Pycord-Development/pycord",
+                "description": "Pycord is a modern Python wrapper for Discord",
+                "language": "Python",
+                "stargazers_count": 4200,
+                "forks_count": 750,
+                "open_issues_count": 90,
+                "pushed_at": "2026-12-01T00:00:00Z",
+                "license": {"spdx_id": "MIT"},
+                "topics": ["discord", "python"],
+            },
+        )
+    )
+
+    fixed_now = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    with SQLiteCache(settings.cache_path) as cache:
+        async with httpx.AsyncClient() as client:
+            gh = GitHubProvider(client, settings, cache)
+            await gh.search_repositories(
+                "discord voice", stack="python", max_age_days=540, now=fixed_now
+            )
+            assert "pushed:>2025-06-23" in seen_queries[0]
+
+            # Does not duplicate pushed: if already present
+            await gh.search_repositories(
+                "discord pushed:>2026-01-01", stack="python", max_age_days=540, now=fixed_now
+            )
+            assert seen_queries[-1].count("pushed:") == 1
+
+            repo, warn = await gh.get_repo("Pycord-Development/pycord")
+            assert warn is None
+            assert repo is not None
+            assert repo.full_name == "Pycord-Development/pycord"
+            assert repo.forks_count == 750
+            assert repo.open_issues_count == 90
+            assert repo_route.call_count == 1
+
+            # Cached hit
+            repo2, warn2 = await gh.get_repo("Pycord-Development/pycord")
+            assert warn2 is None and repo2 is not None
+            assert repo_route.call_count == 1
+
+
+@respx.mock
+async def test_ecosystems_dependents_stack_selection_and_discover(
+    settings: Settings,
+) -> None:
+    respx.get("https://packages.ecosyste.ms/api/v1/packages/lookup").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {
+                    "ecosystem": "npm",
+                    "name": "playwright",
+                    "downloads": 50000000,
+                    "dependent_repos_count": 80000,
+                },
+                {
+                    "ecosystem": "pypi",
+                    "name": "playwright",
+                    "downloads": 9000000,
+                    "dependent_repos_count": 12000,
+                },
+            ],
+        )
+    )
+    respx.get("https://packages.ecosyste.ms/api/v1/registries/pypi.org/packages/python-soxr").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "ecosystem": "pypi",
+                "name": "soxr",
+                "downloads": 1800000,
+                "dependent_repos_count": 420,
+                "repository_url": "https://github.com/dofuuz/python-soxr.git",
+            },
+        )
+    )
+    respx.get("https://packages.ecosyste.ms/api/v1/registries/pypi.org/packages/soxr").mock(
+        return_value=httpx.Response(404)
+    )
+
+    with SQLiteCache(settings.cache_path) as cache:
+        async with httpx.AsyncClient() as client:
+            eco = EcosystemsProvider(client, settings, cache)
+
+            pkg, warn = await eco.lookup_package("microsoft/playwright-python", stack="python")
+            assert warn is None
+            assert pkg.ecosystem == "pypi"
+            assert pkg.downloads_monthly == 9000000
+            assert pkg.dependent_repos_count == 12000
+
+            found = await eco.discover_packages(["python soxr"], stack="python")
+            assert len(found) == 1
+            assert found[0]["full_name"] == "dofuuz/python-soxr"
+            assert found[0]["package"].dependent_repos_count == 420
+
+            # Unsupported stack returns empty list
+            assert await eco.discover_packages(["python soxr"], stack="cobol") == []

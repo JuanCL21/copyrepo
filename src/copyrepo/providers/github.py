@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -208,6 +208,8 @@ class GitHubProvider:
         *,
         restrict_metadata: bool = True,
         include_archived: bool = False,
+        max_age_days: int | None = None,
+        now: datetime | None = None,
     ) -> str:
         """Build a high-precision GitHub repository search query."""
         stack_key = stack.strip().lower() if stack else None
@@ -223,6 +225,12 @@ class GitHubProvider:
             parts.append(stack_key)
         if not include_archived:
             parts.append("archived:false")
+        if max_age_days is not None and "pushed:" not in cleaned.lower():
+            ref_now = now.astimezone(timezone.utc) if (now and now.tzinfo) else (
+                now.replace(tzinfo=timezone.utc) if now else datetime.now(timezone.utc)
+            )
+            cutoff = (ref_now - timedelta(days=max_age_days)).strftime("%Y-%m-%d")
+            parts.append(f"pushed:>{cutoff}")
         return " ".join(parts)
 
     async def _execute_search(
@@ -284,6 +292,8 @@ class GitHubProvider:
         stack: str | None = None,
         per_page: int = 8,
         include_archived: bool = False,
+        max_age_days: int | None = None,
+        now: datetime | None = None,
     ) -> tuple[list[RepoCandidate], str | None]:
         """Search GitHub repositories with metadata-focused relevance and broad fallback."""
         strict_query = self._build_search_query(
@@ -291,6 +301,8 @@ class GitHubProvider:
             stack,
             restrict_metadata=True,
             include_archived=include_archived,
+            max_age_days=max_age_days,
+            now=now,
         )
         cache_key = make_cache_key("gh_search_v2", strict_query, str(per_page))
 
@@ -310,6 +322,8 @@ class GitHubProvider:
                 stack,
                 restrict_metadata=False,
                 include_archived=include_archived,
+                max_age_days=max_age_days,
+                now=now,
             )
             if broad_query != strict_query:
                 candidates, warn = await self._execute_search(broad_query, per_page)
@@ -322,6 +336,52 @@ class GitHubProvider:
             )
 
         return candidates, None
+
+    async def get_repo(
+        self, full_name: str
+    ) -> tuple[RepoCandidate | None, str | None]:
+        """Fetch and cache full GitHub repository metadata for a specific owner/repo slug."""
+        slug = full_name.strip().strip("/")
+        cache_key = make_cache_key("gh_repo", slug.lower())
+        if self._cache is not None:
+            cached = self._cache.get(cache_key)
+            if isinstance(cached, dict):
+                if cached.get("_not_found"):
+                    return None, None
+                return RepoCandidate.model_validate(cached), None
+
+        url = f"{self._settings.github_api_base.rstrip('/')}/repos/{slug}"
+        try:
+            response = await self._client.get(
+                url,
+                headers=self._headers(),
+                timeout=self._settings.http_timeout_seconds,
+            )
+        except httpx.TimeoutException:
+            logger.warning("GitHub get_repo timed out for %s", slug)
+            return None, "github_repo:timeout"
+        except httpx.HTTPError as exc:
+            logger.warning("GitHub get_repo HTTP error for %s: %s", slug, exc)
+            return None, "github_repo:network_error"
+
+        if response.status_code == 404:
+            if self._cache is not None:
+                self._cache.set(cache_key, {"_not_found": True})
+            return None, None
+        if response.status_code in (403, 429):
+            return None, f"github_repo:rate_limited({response.status_code})"
+        if response.status_code >= 400:
+            return None, f"github_repo:http_{response.status_code}"
+
+        try:
+            payload = response.json()
+        except ValueError:
+            return None, "github_repo:invalid_json"
+
+        candidate = _parse_repo_item(payload) if isinstance(payload, dict) else None
+        if candidate is not None and self._cache is not None:
+            self._cache.set(cache_key, candidate.model_dump(mode="json"))
+        return candidate, None
 
     async def probe_root_hygiene(
         self, full_name: str
