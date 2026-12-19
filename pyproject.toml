@@ -13,6 +13,13 @@ dependencies = [
     "pydantic>=2.7.0",
 ]
 
+[project.optional-dependencies]
+ui = [
+    "starlette>=0.40.0",
+    "uvicorn>=0.30.0",
+    "sse-starlette>=2.0.0",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=8.0.0",
@@ -23,9 +30,10 @@ dev = [
 [project.scripts]
 copyrepo-mcp = "copyrepo.server:main"
 copyrepo = "copyrepo.cli:main"
+copyrepo-ui = "copyrepo_ui.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/copyrepo"]
+packages = ["src/copyrepo", "src/copyrepo_ui"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
