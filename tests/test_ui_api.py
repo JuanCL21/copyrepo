@@ -333,3 +333,30 @@ async def test_cli_occupied_port_message_and_shutdown_cancels_active_audit(
     await jobs.shutdown()
     assert cancelled.is_set() is True
     assert job.status == "cancelled"
+
+
+async def test_static_workbench_shell_and_assets_served_on_loopback(tmp_path: Path) -> None:
+    app = create_app(
+        settings=Settings(cache_path=tmp_path / "cache.db"),
+        workspace=WorkspaceStore(tmp_path / "ui_workspace.json"),
+        audit_runner=_fast_runner,
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+        r_html = await client.get("/")
+        assert r_html.status_code == 200
+        assert "CopyRepo" in r_html.text
+        assert "/styles.css" in r_html.text
+        assert "/app.js" in r_html.text
+
+        r_css = await client.get("/styles.css")
+        assert r_css.status_code == 200
+        assert "/fonts/IBMPlexSans-Regular.woff2" in r_css.text
+
+        r_js = await client.get("/app.js")
+        assert r_js.status_code == 200
+        assert "createAssayBarDOM" in r_js.text
+
+        r_strings = await client.get("/strings.es.js")
+        assert r_strings.status_code == 200
+        assert "Control USB HID" in r_strings.text
