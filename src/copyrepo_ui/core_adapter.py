@@ -108,8 +108,8 @@ def inspect_env_status(
     environ: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Return boolean presence & source of credentials without EVER exposing secret values."""
+    _ = settings
     resolved = resolve_credentials(
-        base_settings=settings,
         workspace=workspace,
         dotenv_path=dotenv_path,
         keyring_backend=keyring_backend,

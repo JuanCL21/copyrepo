@@ -148,6 +148,11 @@ class MemoryKeyringBackend:
         return self._store.pop((service, username), None) is not None
 
 
+def default_keyring_backend() -> KeyringBackend:
+    """Return the default OS keyring backend (patched in tests/conftest.py for hermetic tests)."""
+    return SystemKeyringBackend()
+
+
 def validate_github_token_format(raw_token: object) -> str:
     """Validate token contains only printable non-whitespace ASCII characters.
 
@@ -208,7 +213,6 @@ class ResolvedCredentials:
 
 def resolve_credentials(
     *,
-    base_settings: Settings | None = None,
     workspace: WorkspaceStore | None = None,
     dotenv_path: Path | None = None,
     keyring_backend: KeyringBackend | None = None,
@@ -220,7 +224,7 @@ def resolve_credentials(
     dotenv_present = env_file.is_file()
     dotenv_vals = parse_dotenv_readonly(env_file) if dotenv_present else {}
 
-    kr = keyring_backend if keyring_backend is not None else SystemKeyringBackend()
+    kr = keyring_backend if keyring_backend is not None else default_keyring_backend()
     kr_available = kr.is_available()
     kr_token = kr.get_password(KEYRING_SERVICE, KEYRING_USERNAME) if kr_available else None
     kr_has_token = bool(kr_token)
@@ -237,10 +241,6 @@ def resolve_credentials(
     elif kr_token:
         gh_token = kr_token
         gh_source = "keyring"
-    elif base_settings is not None and base_settings.github_token:
-        # Preserve explicitly injected Settings(github_token=...) in isolated unit tests
-        gh_token = base_settings.github_token.strip() or None
-        gh_source = "env" if gh_token else "none"
     else:
         gh_token = None
         gh_source = "none"
@@ -261,9 +261,6 @@ def resolve_credentials(
     elif ws_mail:
         mail_val = ws_mail
         mail_source = "workspace"
-    elif base_settings is not None and base_settings.ecosystems_mailto:
-        mail_val = base_settings.ecosystems_mailto.strip() or None
-        mail_source = "env" if mail_val else "none"
     else:
         mail_val = None
         mail_source = "none"
@@ -290,7 +287,6 @@ def build_effective_settings(
     """Build a Settings instance populated with the effective credentials without touching core."""
     cfg = base_settings or Settings.from_env(dotenv_path=dotenv_path)
     resolved = resolve_credentials(
-        base_settings=base_settings,
         workspace=workspace,
         dotenv_path=dotenv_path,
         keyring_backend=keyring_backend,
@@ -319,9 +315,10 @@ async def verify_github_token(
 ) -> TokenVerificationResult:
     """Verify a GitHub token against GET /rate_limit (requires HTTP 200 and limit > 60).
 
-    Raises:
-        GitHubNetworkError: on timeout / network failure (HTTP 503).
-        InvalidGitHubTokenError: on non-200 status or unauthenticated quota (limit <= 60).
+    Status semantics:
+      - Timeout / network error / 5xx / 429 -> GitHubNetworkError (HTTP 503)
+      - 403 with X-RateLimit-Remaining: 0 -> GitHubNetworkError (HTTP 503, quota exhausted)
+      - 401 / other 4xx / 200 with limit <= 60 -> InvalidGitHubTokenError (HTTP 400)
     """
     url = f"{settings.github_api_base.rstrip('/')}/rate_limit"
     headers = {
@@ -341,7 +338,15 @@ async def verify_github_token(
         if owns_client:
             await http_client.aclose()
 
-    if response.status_code != 200:
+    status = response.status_code
+    if status >= 500 or status == 429:
+        raise GitHubNetworkError(MESSAGES["token_network_error"])
+    if status == 403:
+        rem_hdr = str(response.headers.get("x-ratelimit-remaining") or "").strip()
+        if rem_hdr == "0":
+            raise GitHubNetworkError(MESSAGES["token_rate_limited"])
+        raise InvalidGitHubTokenError(MESSAGES["token_invalid"])
+    if status == 401 or status != 200:
         raise InvalidGitHubTokenError(MESSAGES["token_invalid"])
 
     try:

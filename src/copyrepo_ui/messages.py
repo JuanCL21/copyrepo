@@ -18,6 +18,7 @@ MESSAGES: dict[str, str] = {
     "token_malformed": "El token no es válido: debe ser texto ASCII sin espacios ni caracteres de control.",
     "token_invalid": "GitHub rechazó el token o no aplicó autenticación (cuota <= 60/h). El token no se guardó.",
     "token_network_error": "No se pudo contactar a GitHub; el token no se guardó.",
+    "token_rate_limited": "GitHub reportó límite de cuota agotado (X-RateLimit-Remaining: 0); el token no se guardó.",
     "token_missing": "No hay ningún GITHUB_TOKEN configurado para probar.",
     "token_saved": "Token verificado y guardado en el almacén del sistema.",
     "token_saved_shadowed": "Guardado en el almacén del sistema, pero en uso: {source_label}. Elimina ese token para usar el guardado.",

@@ -29,6 +29,19 @@ from copyrepo_ui.core_adapter import (
     render_exports,
     run_doctor_checks,
 )
+from copyrepo_ui.credentials import (
+    GitHubNetworkError,
+    InvalidGitHubTokenError,
+    KEYRING_SERVICE,
+    KEYRING_USERNAME,
+    KeyringBackend,
+    KeyringUnavailableError,
+    TokenFormatError,
+    default_keyring_backend,
+    resolve_credentials,
+    validate_github_token_format,
+    verify_github_token,
+)
 from copyrepo_ui.jobs import (
     AuditConflictError,
     AuditJobManager,
@@ -61,14 +74,18 @@ def create_app(
     job_manager: AuditJobManager | None = None,
     audit_runner: AuditRunnerFn | None = None,
     dotenv_path: Path | None = None,
+    keyring_backend: KeyringBackend | None = None,
 ) -> ASGIApp:
     """Create the loopback-secured ASGI application (zero CORS headers)."""
     cfg = settings or Settings.from_env(dotenv_path=dotenv_path)
     store = workspace or WorkspaceStore()
+    kr = keyring_backend if keyring_backend is not None else default_keyring_backend()
     jobs = job_manager or AuditJobManager(
         settings=cfg,
         workspace=store,
         audit_runner=audit_runner,
+        dotenv_path=dotenv_path,
+        keyring_backend=kr,
     )
 
     @contextlib.asynccontextmanager
@@ -84,7 +101,12 @@ def create_app(
             {
                 "capabilities": inspect_core_capabilities(),
                 "defaults": store.get_defaults(),
-                "env": inspect_env_status(cfg, dotenv_path=dotenv_path),
+                "env": inspect_env_status(
+                    cfg,
+                    dotenv_path=dotenv_path,
+                    workspace=store,
+                    keyring_backend=kr,
+                ),
                 "cache": inspect_cache_status(cfg),
                 "active_job": active.snapshot(include_result=False) if active else None,
             }
@@ -220,12 +242,123 @@ def create_app(
         return JSONResponse({"defaults": updated})
 
     async def get_doctor(_request: Request) -> JSONResponse:
-        report = await run_doctor_checks(cfg, dotenv_path=dotenv_path)
+        report = await run_doctor_checks(
+            cfg,
+            dotenv_path=dotenv_path,
+            workspace=store,
+            keyring_backend=kr,
+        )
         return JSONResponse(report)
 
     async def post_cache_purge(_request: Request) -> JSONResponse:
         purged = purge_expired_cache(cfg)
         return JSONResponse(purged)
+
+    async def post_github_credential(request: Request) -> JSONResponse:
+        try:
+            payload = await _read_json(request)
+        except ValueError:
+            return JSONResponse({"detail": MESSAGES["invalid_payload"]}, status_code=400)
+
+        try:
+            token = validate_github_token_format(payload.get("token"))
+        except TokenFormatError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=400)
+
+        if not kr.is_available():
+            return JSONResponse({"detail": MESSAGES["keyring_unavailable"]}, status_code=503)
+
+        try:
+            verif = await verify_github_token(token, cfg)
+        except InvalidGitHubTokenError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=400)
+        except GitHubNetworkError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=503)
+
+        try:
+            kr.set_password(KEYRING_SERVICE, KEYRING_USERNAME, token)
+        except KeyringUnavailableError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=503)
+
+        env_status = inspect_env_status(
+            cfg,
+            dotenv_path=dotenv_path,
+            workspace=store,
+            keyring_backend=kr,
+        )
+        shadowed = env_status["github_token_source"] in ("env", "dotenv")
+        message = (
+            MESSAGES["token_saved_shadowed"].format(
+                source_label=env_status["github_token_source_label"]
+            )
+            if shadowed
+            else MESSAGES["token_saved"]
+        )
+        return JSONResponse(
+            {
+                "saved": True,
+                "shadowed": shadowed,
+                "message": message,
+                "rate_remaining": verif.rate_remaining,
+                "rate_limit": verif.rate_limit,
+                "env": env_status,
+            }
+        )
+
+    async def test_github_credential(_request: Request) -> JSONResponse:
+        resolved = resolve_credentials(
+            workspace=store,
+            dotenv_path=dotenv_path,
+            keyring_backend=kr,
+        )
+        if not resolved.github_token:
+            return JSONResponse({"detail": MESSAGES["token_missing"]}, status_code=400)
+
+        try:
+            verif = await verify_github_token(resolved.github_token, cfg)
+        except InvalidGitHubTokenError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=400)
+        except GitHubNetworkError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=503)
+
+        env_status = inspect_env_status(
+            cfg,
+            dotenv_path=dotenv_path,
+            workspace=store,
+            keyring_backend=kr,
+        )
+        return JSONResponse(
+            {
+                "ok": True,
+                "message": MESSAGES["token_test_ok"],
+                "rate_remaining": verif.rate_remaining,
+                "rate_limit": verif.rate_limit,
+                "env": env_status,
+            }
+        )
+
+    async def delete_github_credential(_request: Request) -> JSONResponse:
+        deleted = kr.delete_password(KEYRING_SERVICE, KEYRING_USERNAME)
+        env_status = inspect_env_status(
+            cfg,
+            dotenv_path=dotenv_path,
+            workspace=store,
+            keyring_backend=kr,
+        )
+        message = (
+            MESSAGES["token_deleted_still_active"].format(
+                source_label=env_status["github_token_source_label"]
+            )
+            if env_status["has_github_token"]
+            else MESSAGES["token_deleted"]
+        )
+        return JSONResponse(
+            {
+                "deleted": deleted,
+                "message": message,
+                "env": env_status,
+            }
+        )
 
     routes = [
         Route("/api/meta", get_meta, methods=["GET"]),
@@ -243,6 +376,9 @@ def create_app(
         Route("/api/defaults", put_defaults, methods=["PUT"]),
         Route("/api/doctor", get_doctor, methods=["GET"]),
         Route("/api/cache/purge", post_cache_purge, methods=["POST"]),
+        Route("/api/credentials/github", post_github_credential, methods=["POST"]),
+        Route("/api/credentials/github/test", test_github_credential, methods=["POST"]),
+        Route("/api/credentials/github", delete_github_credential, methods=["DELETE"]),
         Mount(
             "/",
             app=StaticFiles(directory=str(_static_dir()), html=True, check_dir=False),
