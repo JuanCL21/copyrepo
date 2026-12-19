@@ -102,6 +102,9 @@ def test_core_capabilities_introspection_and_flag_explanations() -> None:
     assert profiles["hardware"]["enabled"] is False
     assert profiles["hardware"]["badge"] == "v0.4"
 
+    stacks = {s["id"]: s for s in meta["stacks"]}
+    assert "scala" in stacks and stacks["scala"]["partial_fit"] is True
+
     osv_info = explain_flag("OSV:3")
     assert osv_info["severity"] == "critical"
     assert "3" in osv_info["label"]
@@ -161,11 +164,15 @@ def test_cache_adapter_respects_cg02_and_purges_expired(tmp_path: Path) -> None:
     db_path = tmp_path / "cache.db"
     settings = Settings(cache_path=db_path, cache_ttl_seconds=60)
 
-    # Before DB exists, inspect_cache_status must not create side effects
+    # Before DB exists, inspect_cache_status and purge_expired_cache must not create cache.db
     before = inspect_cache_status(settings)
     assert before["exists"] is False
     assert before["clear_all_supported"] is False
     assert before["clear_all_gap_id"] == "CG-02"
+
+    missing_purge = purge_expired_cache(settings)
+    assert missing_purge["purged_entries"] == 0
+    assert db_path.exists() is False
 
     with SQLiteCache(db_path, default_ttl_seconds=1, enabled=True) as cache:
         cache.set("k_exp", {"a": 1}, ttl_seconds=1)

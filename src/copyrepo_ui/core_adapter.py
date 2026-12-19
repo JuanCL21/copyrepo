@@ -52,6 +52,7 @@ SUPPORTED_STACKS: tuple[dict[str, Any], ...] = (
     {"id": "swift", "label": "Swift", "partial_fit": True},
     {"id": "elixir", "label": "Elixir", "partial_fit": True},
     {"id": "dart", "label": "Dart", "partial_fit": True},
+    {"id": "scala", "label": "Scala", "partial_fit": True},
 )
 
 
@@ -150,9 +151,19 @@ def inspect_cache_status(settings: Settings | None = None) -> dict[str, Any]:
 
 
 def purge_expired_cache(settings: Settings | None = None) -> dict[str, Any]:
-    """Purge expired entries strictly through SQLiteCache.purge_expired() (CG-02 compliant)."""
+    """Purge expired entries strictly through SQLiteCache.purge_expired() (CG-02 compliant).
+
+    If cache.db does not exist yet, returns purged_entries=0 without creating the file.
+    """
     cfg = settings or Settings.from_env()
     db_path = Path(cfg.cache_path).expanduser()
+    if not db_path.is_file():
+        return {
+            "purged_entries": 0,
+            "available": False,
+            "journal_mode": None,
+            "size_bytes": 0,
+        }
     with SQLiteCache(
         db_path,
         default_ttl_seconds=cfg.cache_ttl_seconds,
