@@ -56,7 +56,6 @@ const els = {
   shortlistCount: document.getElementById("shortlist-count"),
   topExportBtn: document.getElementById("top-export-btn"),
   topSettingsBtn: document.getElementById("top-settings-btn"),
-  railSettingsBtn: document.getElementById("rail-settings-btn"),
 };
 
 function fmtCompactNumber(val) {
@@ -66,6 +65,14 @@ function fmtCompactNumber(val) {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
   return String(n);
+}
+
+function cleanGithubShortcodes(text) {
+  if (!text) return "";
+  return String(text)
+    .replace(/:[a-z0-9_+-]+:/gi, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
 
 function fmtRelativeAge(isoStr) {
@@ -495,18 +502,18 @@ function createAssayBarDOM(scoreObj) {
 
   const totalEl = document.createElement("span");
   totalEl.className = "score-total";
-  totalEl.textContent = `${Math.round(scoreObj.total)} / 100`;
+  totalEl.textContent = `${Number(scoreObj.total).toFixed(1)} / 100`;
 
   const tupleEl = document.createElement("span");
   tupleEl.className = "score-subtuple";
-  tupleEl.textContent = `${scoreObj.maintenance.toFixed(1)} / ${scoreObj.adoption.toFixed(1)} / ${scoreObj.integration_fit.toFixed(1)} / ${scoreObj.legal_security.toFixed(1)}`;
+  tupleEl.textContent = `${scoreObj.maintenance.toFixed(1)}/${scoreObj.adoption.toFixed(1)}/${scoreObj.integration_fit.toFixed(1)}/${scoreObj.legal_security.toFixed(1)}`;
   head.append(totalEl, tupleEl);
 
   const bar = document.createElement("div");
   bar.className = "assay-bar-frame";
   bar.setAttribute(
     "aria-label",
-    `Puntaje ${scoreObj.total} de 100: mantenimiento ${scoreObj.maintenance}, adopción ${scoreObj.adoption}, encaje ${scoreObj.integration_fit}, legal y seguridad ${scoreObj.legal_security}`
+    `Puntaje ${Number(scoreObj.total).toFixed(1)} de 100: mantenimiento ${scoreObj.maintenance.toFixed(1)}, adopción ${scoreObj.adoption.toFixed(1)}, encaje ${scoreObj.integration_fit.toFixed(1)}, legal y seguridad ${scoreObj.legal_security.toFixed(1)}`
   );
 
   // Scale segments proportionally so final bar length reflects total (plus hatched deduction)
@@ -514,16 +521,20 @@ function createAssayBarDOM(scoreObj) {
   const effectiveRatio = rawSum > 0 ? scoreObj.total / rawSum : 0;
 
   const segments = [
-    ["assay-seg-maint", scoreObj.maintenance * scale * effectiveRatio],
-    ["assay-seg-adopt", scoreObj.adoption * scale * effectiveRatio],
-    ["assay-seg-fit", scoreObj.integration_fit * scale * effectiveRatio],
-    ["assay-seg-legal", scoreObj.legal_security * scale * effectiveRatio],
+    ["assay-seg-maint", scoreObj.maintenance * scale * effectiveRatio, `Mantenimiento: ${scoreObj.maintenance.toFixed(1)} / 35`],
+    ["assay-seg-adopt", scoreObj.adoption * scale * effectiveRatio, `Adopción: ${scoreObj.adoption.toFixed(1)} / 30`],
+    ["assay-seg-fit", scoreObj.integration_fit * scale * effectiveRatio, `Encaje: ${scoreObj.integration_fit.toFixed(1)} / 20`],
+    ["assay-seg-legal", scoreObj.legal_security * scale * effectiveRatio, `Legal y seguridad: ${scoreObj.legal_security.toFixed(1)} / 15`],
   ];
-  for (const [cls, widthPct] of segments) {
+  for (const [cls, widthPct, tip] of segments) {
     if (widthPct > 0.1) {
       const seg = document.createElement("span");
       seg.className = `assay-seg ${cls}`;
       seg.style.width = `${Math.min(100, widthPct).toFixed(2)}%`;
+      seg.tabIndex = 0;
+      seg.setAttribute("role", "img");
+      seg.setAttribute("aria-label", tip);
+      seg.dataset.tip = tip;
       bar.appendChild(seg);
     }
   }
@@ -532,11 +543,33 @@ function createAssayBarDOM(scoreObj) {
     const penSeg = document.createElement("span");
     penSeg.className = "assay-seg-penalty";
     penSeg.style.width = `${Math.min(100 - scoreObj.total, penalty).toFixed(2)}%`;
-    penSeg.title = `Deducción por banderas de riesgo: -${penalty} pts`;
+    const penTip = `Deducción por riesgo: -${penalty.toFixed(1)} pts`;
+    penSeg.tabIndex = 0;
+    penSeg.setAttribute("role", "img");
+    penSeg.setAttribute("aria-label", penTip);
+    penSeg.dataset.tip = penTip;
     bar.appendChild(penSeg);
   }
 
-  wrap.append(head, bar);
+  const mobileStrip = document.createElement("div");
+  mobileStrip.className = "assay-mobile-breakdown";
+  for (const [lbl, val] of [
+    [STRINGS.assayShort.maint, scoreObj.maintenance.toFixed(1)],
+    [STRINGS.assayShort.adopt, scoreObj.adoption.toFixed(1)],
+    [STRINGS.assayShort.fit, scoreObj.integration_fit.toFixed(1)],
+    [STRINGS.assayShort.legal, scoreObj.legal_security.toFixed(1)],
+  ]) {
+    const item = document.createElement("span");
+    item.className = "assay-mobile-item";
+    const lblEl = document.createElement("span");
+    lblEl.textContent = lbl;
+    const valEl = document.createElement("strong");
+    valEl.textContent = val;
+    item.append(lblEl, valEl);
+    mobileStrip.appendChild(item);
+  }
+
+  wrap.append(head, bar, mobileStrip);
   return wrap;
 }
 
@@ -780,10 +813,11 @@ function renderAuditResults(enrichedData) {
       link.textContent = slug; // NEVER truncated
       repoCell.appendChild(link);
 
-      if (scored.repo.description) {
+      const cleanedDesc = cleanGithubShortcodes(scored.repo.description);
+      if (cleanedDesc) {
         const desc = document.createElement("p");
         desc.className = "repo-desc";
-        desc.textContent = scored.repo.description;
+        desc.textContent = cleanedDesc;
         repoCell.appendChild(desc);
       }
 
@@ -814,22 +848,59 @@ function renderAuditResults(enrichedData) {
       // Cell 2: Signature 35/30/20/15 Assay Bar
       const assayCell = createAssayBarDOM(scored.score);
 
+      // Meta group (uses display: contents on desktop, 2-col labeled grid on mobile)
+      const metaGroup = document.createElement("div");
+      metaGroup.className = "repo-meta-group";
+
       // Cell 3: Integration Mode
       const modeCell = document.createElement("div");
+      const modeLbl = document.createElement("span");
+      modeLbl.className = "mobile-cell-label";
+      modeLbl.textContent = STRINGS.results.colMode;
       const modePill = document.createElement("span");
       modePill.className = "mode-pill";
       modePill.textContent = STRINGS.modes[scored.integration_mode] || scored.integration_mode;
-      modeCell.appendChild(modePill);
+      modeCell.append(modeLbl, modePill);
 
-      // Cell 4: Effective License
+      // Cell 4: Effective License (Ochre Amber focusable badge for non-standard / N/A)
       const licCell = document.createElement("div");
-      licCell.className = "cell-mono";
-      licCell.textContent = scored.effective_license || "N/A";
+      const licLbl = document.createElement("span");
+      licLbl.className = "mobile-cell-label";
+      licLbl.textContent = STRINGS.results.colLicense;
+      licCell.appendChild(licLbl);
+      const rawLic = String(scored.effective_license || "N/A").trim();
+      const licLow = rawLic.toLowerCase();
+      if (licLow === "non-standard" || licLow === "noassertion" || licLow === "other") {
+        const badge = document.createElement("span");
+        badge.className = "license-warn-badge";
+        badge.tabIndex = 0;
+        badge.textContent = STRINGS.licenseSpecial.nonStandardLabel;
+        badge.dataset.tip = STRINGS.licenseSpecial.nonStandardDetail;
+        badge.setAttribute("aria-label", `${STRINGS.licenseSpecial.nonStandardLabel}. ${STRINGS.licenseSpecial.nonStandardDetail}`);
+        licCell.appendChild(badge);
+      } else if (!rawLic || licLow === "n/a") {
+        const badge = document.createElement("span");
+        badge.className = "license-warn-badge";
+        badge.tabIndex = 0;
+        badge.textContent = STRINGS.licenseSpecial.missingLabel;
+        badge.dataset.tip = STRINGS.licenseSpecial.missingDetail;
+        badge.setAttribute("aria-label", `${STRINGS.licenseSpecial.missingLabel}. ${STRINGS.licenseSpecial.missingDetail}`);
+        licCell.appendChild(badge);
+      } else {
+        const licVal = document.createElement("span");
+        licVal.className = "cell-mono";
+        licVal.textContent = rawLic;
+        licCell.appendChild(licVal);
+      }
 
       // Cell 5: Daily Adoption (Stars + Downloads/Dependents)
       const adoptCell = document.createElement("div");
       adoptCell.className = "cell-mono num-col";
-      adoptCell.textContent = `${fmtCompactNumber(scored.repo.stars)} ★`;
+      const adoptLbl = document.createElement("span");
+      adoptLbl.className = "mobile-cell-label";
+      adoptLbl.textContent = STRINGS.results.colAdoption;
+      const starsSpan = document.createElement("span");
+      starsSpan.textContent = `${fmtCompactNumber(scored.repo.stars)} ★`;
       const dlSub = document.createElement("span");
       dlSub.className = "cell-sub";
       const pkg = scored.package || {};
@@ -838,12 +909,19 @@ function renderAuditResults(enrichedData) {
       } else {
         dlSub.textContent = `${fmtCompactNumber(scored.repo.forks)} forks`;
       }
-      adoptCell.appendChild(dlSub);
+      adoptCell.append(adoptLbl, starsSpan, dlSub);
 
       // Cell 6: Freshness / Last Push
       const actCell = document.createElement("div");
       actCell.className = "cell-mono num-col";
-      actCell.textContent = fmtRelativeAge(scored.repo.pushed_at);
+      const actLbl = document.createElement("span");
+      actLbl.className = "mobile-cell-label";
+      actLbl.textContent = STRINGS.results.colActivity;
+      const actVal = document.createElement("span");
+      actVal.textContent = fmtRelativeAge(scored.repo.pushed_at);
+      actCell.append(actLbl, actVal);
+
+      metaGroup.append(modeCell, licCell, adoptCell, actCell);
 
       // Cell 7: Actions (Compare checkbox, Shortlist, Breakdown toggle)
       const actionsCell = document.createElement("div");
@@ -912,7 +990,7 @@ function renderAuditResults(enrichedData) {
       });
 
       actionsCell.append(cmpLabel, slBtn, expBtn);
-      row.append(repoCell, assayCell, modeCell, licCell, adoptCell, actCell, actionsCell);
+      row.append(repoCell, assayCell, metaGroup, actionsCell);
       entry.appendChild(row);
       if (breakdownEl) entry.appendChild(breakdownEl);
       section.appendChild(entry);
@@ -1001,7 +1079,6 @@ async function initApp() {
   });
   els.topExportBtn.addEventListener("click", () => switchView("export"));
   els.topSettingsBtn.addEventListener("click", () => switchView("settings"));
-  els.railSettingsBtn.addEventListener("click", () => switchView("settings"));
 
   try {
     const [meta, hist, sl] = await Promise.all([

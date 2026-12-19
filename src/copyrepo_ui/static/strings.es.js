@@ -110,6 +110,20 @@ export const STRINGS = {
     legendPenalty: "Deducción por riesgo",
   },
 
+  assayShort: {
+    maint: "Mant.",
+    adopt: "Adop.",
+    fit: "Encaje",
+    legal: "Legal",
+  },
+
+  licenseSpecial: {
+    nonStandardLabel: "Licencia no estándar (revisar)",
+    nonStandardDetail: "El repositorio usa un texto de licencia personalizado o no reconocido por SPDX; revisa el archivo LICENSE antes de integrarlo.",
+    missingLabel: "Sin licencia",
+    missingDetail: "No declara licencia SPDX; sin permiso explícito el código tiene derechos reservados por defecto.",
+  },
+
   results: {
     evaluatedCount: "candidatos evaluados",
     noCandidates: "Ningún repositorio superó los filtros obligatorios de estrellas, estado activo y frescura para esta capacidad.",

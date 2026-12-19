@@ -63,10 +63,9 @@
   --accent-cobalt-tint: #EFF4FF;
 
   --seg-maint: #1E40AF;
-  --seg-adopt: #3662B0;
-  --seg-fit: #246A73;
-  --seg-legal: #2B6CB0;
-  --seg-legal-distinct: #2B6E4F;
+  --seg-adopt: #0F766E;
+  --seg-fit: #475569;
+  --seg-legal-distinct: #3F6212;
 
   --risk-crimson: #B91C1C;
   --risk-crimson-tint: #FEF2F2;
@@ -707,13 +706,13 @@ button.btn-danger:focus-visible {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px;
 }
 
 .score-total {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 1.08rem;
+  font-size: 0.98rem;
   font-weight: 500;
   color: var(--ink-primary);
   white-space: nowrap;
@@ -722,7 +721,7 @@ button.btn-danger:focus-visible {
 .score-subtuple {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 0.76rem;
+  font-size: 0.72rem;
   color: var(--ink-muted);
   white-space: nowrap;
 }
@@ -730,12 +729,12 @@ button.btn-danger:focus-visible {
 .assay-bar-frame {
   position: relative;
   width: 100%;
-  height: 13px;
+  height: 18px;
   background-color: var(--bg-canvas);
   border: 1px solid var(--border-strong);
   border-radius: 2px;
   display: flex;
-  overflow: hidden;
+  overflow: visible;
 }
 
 /* Calibrated rubric boundary hairlines at 35, 65 (35+30), 85 (35+30+20) */
@@ -745,14 +744,48 @@ button.btn-danger:focus-visible {
   inset: 0;
   pointer-events: none;
   background-image:
-    linear-gradient(to right, transparent calc(35% - 1px), rgba(20, 28, 36, 0.22) 35%, transparent calc(35% + 1px)),
-    linear-gradient(to right, transparent calc(65% - 1px), rgba(20, 28, 36, 0.22) 65%, transparent calc(65% + 1px)),
-    linear-gradient(to right, transparent calc(85% - 1px), rgba(20, 28, 36, 0.22) 85%, transparent calc(85% + 1px));
+    linear-gradient(to right, transparent calc(35% - 1px), rgba(20, 28, 36, 0.28) 35%, transparent calc(35% + 1px)),
+    linear-gradient(to right, transparent calc(65% - 1px), rgba(20, 28, 36, 0.28) 65%, transparent calc(65% + 1px)),
+    linear-gradient(to right, transparent calc(85% - 1px), rgba(20, 28, 36, 0.28) 85%, transparent calc(85% + 1px));
 }
 
-.assay-seg {
+.assay-seg,
+.assay-seg-penalty {
+  position: relative;
   height: 100%;
   display: block;
+}
+
+.assay-seg[data-tip]:hover::before,
+.assay-seg[data-tip]:focus-visible::before,
+.assay-seg-penalty[data-tip]:hover::before,
+.assay-seg-penalty[data-tip]:focus-visible::before {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  white-space: nowrap;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--ink-primary);
+  color: #FFFFFF;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+.assay-seg:focus-visible,
+.assay-seg-penalty:focus-visible {
+  z-index: 20;
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 1px;
+}
+
+.assay-mobile-breakdown {
+  display: none;
 }
 
 .assay-seg-maint {
@@ -929,6 +962,49 @@ button.btn-danger:focus-visible {
   color: var(--ink-primary);
 }
 
+.license-warn-badge {
+  position: relative;
+  display: inline-block;
+  font-family: var(--font-sans);
+  font-size: 0.79rem;
+  font-weight: 500;
+  line-height: 1.3;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--warn-ochre-border);
+  background: var(--warn-ochre-tint);
+  color: var(--warn-ochre);
+  cursor: help;
+}
+
+.license-warn-badge[data-tip]:hover::before,
+.license-warn-badge[data-tip]:focus-visible::before {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  width: 240px;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--ink-primary);
+  color: #FFFFFF;
+  font-family: var(--font-sans);
+  font-size: 0.76rem;
+  font-weight: 400;
+  line-height: 1.35;
+  white-space: normal;
+  pointer-events: none;
+}
+
+.repo-meta-group {
+  display: contents;
+}
+
+.mobile-cell-label {
+  display: none;
+}
+
 .cell-sub {
   display: block;
   font-family: var(--font-sans);
@@ -1073,14 +1149,53 @@ button.btn-danger:focus-visible {
     text-align: left;
   }
 
-  .mobile-meta-grid {
+  .repo-meta-group {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
+    gap: 10px 14px;
+    padding: 10px 0 4px;
+    border-top: 1px solid var(--bg-canvas);
+  }
+
+  .mobile-cell-label {
+    display: block;
+    font-family: var(--font-sans);
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--ink-muted);
+    margin-bottom: 3px;
   }
 
   .row-actions {
     justify-content: flex-start;
+  }
+}
+
+@media (max-width: 900px) {
+  .score-subtuple {
+    display: none;
+  }
+
+  .assay-mobile-breakdown {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    margin-top: 2px;
+  }
+
+  .assay-mobile-item {
+    display: flex;
+    flex-direction: column;
+    font-size: 0.72rem;
+    color: var(--ink-muted);
+  }
+
+  .assay-mobile-item strong {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 0.79rem;
+    font-weight: 500;
+    color: var(--ink-primary);
   }
 }
 
