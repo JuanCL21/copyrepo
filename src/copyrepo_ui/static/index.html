@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CopyRepo — Auditoría determinista de repositorios</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Saltar al contenido principal</a>
+
+    <div class="app-shell">
+      <aside class="side-rail" aria-label="Navegación principal">
+        <div>
+          <div class="brand-block">
+            <h1 class="brand-title" id="brand-title">CopyRepo</h1>
+            <p class="brand-subtitle" id="brand-subtitle">
+              Auditoría determinista de repositorios open source
+            </p>
+            <span class="brand-version" id="brand-badge">Motor v0.3.0 sin IA</span>
+          </div>
+
+          <nav class="rail-nav" aria-label="Vistas de trabajo">
+            <button
+              type="button"
+              class="rail-link"
+              data-view="workbench"
+              aria-current="page"
+              id="nav-workbench"
+            >
+              <span>Auditoría</span>
+            </button>
+            <button
+              type="button"
+              class="rail-link"
+              data-view="compare"
+              id="nav-compare"
+            >
+              <span>Comparar</span>
+              <span class="rail-count" id="compare-count">0</span>
+            </button>
+            <button
+              type="button"
+              class="rail-link"
+              data-view="history"
+              id="nav-history"
+            >
+              <span>Historial</span>
+              <span class="rail-count" id="history-count">0</span>
+            </button>
+            <button
+              type="button"
+              class="rail-link"
+              data-view="shortlist"
+              id="nav-shortlist"
+            >
+              <span>Lista corta</span>
+              <span class="rail-count" id="shortlist-count">0</span>
+            </button>
+          </nav>
+        </div>
+      </aside>
+
+      <div class="workspace-desk">
+        <header class="desk-topbar">
+          <h2 class="topbar-heading" id="view-heading">
+            Auditar capacidades técnicas
+          </h2>
+          <div class="topbar-actions">
+            <button type="button" class="btn" id="top-palette-btn">
+              Comandos (Ctrl+K)
+            </button>
+            <button type="button" class="btn" id="top-export-btn" disabled>
+              Exportar resultado
+            </button>
+            <button type="button" class="btn" id="top-settings-btn">
+              Ajustes y diagnóstico
+            </button>
+          </div>
+        </header>
+
+        <main class="desk-main" id="main-content" tabindex="-1">
+          <!-- Nivel 1: Audit Workbench -->
+          <section id="view-workbench" aria-labelledby="view-heading">
+            <form class="spec-sheet" id="audit-form" novalidate>
+              <p class="spec-intro" id="workbench-lead"></p>
+
+              <div class="examples-strip" role="group" aria-label="Ejemplos reales para rellenar el formulario">
+                <span class="examples-label" id="examples-title"></span>
+                <div id="examples-buttons" style="display: inline-flex; gap: 8px; flex-wrap: wrap;"></div>
+              </div>
+
+              <div class="targets-list" id="targets-container"></div>
+
+              <div class="controls-grid">
+                <div class="field-group">
+                  <label class="field-label" for="stack-select" id="stack-label">Lenguaje o stack</label>
+                  <select class="select-input" id="stack-select" name="stack"></select>
+                </div>
+
+                <div class="field-group">
+                  <span class="field-label" id="profile-label">Perfil de evaluación</span>
+                  <div class="profile-segmented" id="profile-buttons" role="group" aria-labelledby="profile-label"></div>
+                </div>
+              </div>
+
+              <div class="stack-notice" id="stack-notice" hidden></div>
+
+              <details class="advanced-filters" id="advanced-filters">
+                <summary id="advanced-summary">Parámetros de filtrado y frescura</summary>
+                <div class="filters-row">
+                  <div class="field-group">
+                    <label class="field-label" for="min-stars-input">Estrellas mínimas</label>
+                    <input class="text-input mono-input" type="number" id="min-stars-input" min="0" max="100000" value="20" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="max-age-input">Antigüedad máxima de push (días)</label>
+                    <input class="text-input mono-input" type="number" id="max-age-input" min="1" max="3650" value="540" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="topk-input">Candidatos por capacidad (top_k)</label>
+                    <input class="text-input mono-input" type="number" id="topk-input" min="1" max="5" value="3" />
+                  </div>
+                </div>
+                <div class="checkbox-row">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="allow-agpl-input" />
+                    <span>Permitir licencias AGPL sin veto legal</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="prefer-docker-input" />
+                    <span>Priorizar integración con Docker / Compose</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="no-cache-input" />
+                    <span>Ignorar caché local en esta consulta</span>
+                  </label>
+                </div>
+              </details>
+
+              <div class="form-actions">
+                <div class="form-actions-left">
+                  <button type="button" class="btn" id="add-target-btn">
+                    Añadir otra capacidad
+                  </button>
+                  <button type="button" class="btn" id="clear-form-btn">
+                    Limpiar campos
+                  </button>
+                </div>
+                <div class="form-actions-right">
+                  <button type="submit" class="btn btn-primary" id="run-audit-btn">
+                    Ejecutar auditoría
+                  </button>
+                  <button type="button" class="btn btn-danger" id="cancel-audit-btn" hidden>
+                    Cancelar auditoría
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            <div id="feedback-banner" class="alert-banner" role="alert" hidden></div>
+
+            <div id="progress-strip" class="progress-strip" role="status" aria-live="polite" hidden>
+              <div class="progress-info">
+                <p class="progress-title" id="progress-title"></p>
+                <p class="progress-sub" id="progress-detail"></p>
+                <div class="progress-track" aria-hidden="true">
+                  <div class="progress-indeterminate"></div>
+                </div>
+              </div>
+              <div class="progress-right">
+                <span class="elapsed-clock" id="elapsed-clock">0.0 s</span>
+                <button type="button" class="btn btn-danger" id="strip-cancel-btn">
+                  Cancelar auditoría
+                </button>
+              </div>
+            </div>
+
+            <div id="empty-state" class="empty-calibration">
+              <h3 id="empty-title"></h3>
+              <p id="empty-body"></p>
+              <div class="assay-bar-frame" aria-hidden="true">
+                <span class="assay-seg assay-seg-maint" style="width: 35%"></span>
+                <span class="assay-seg assay-seg-adopt" style="width: 30%"></span>
+                <span class="assay-seg assay-seg-fit" style="width: 20%"></span>
+                <span class="assay-seg assay-seg-legal" style="width: 15%"></span>
+              </div>
+              <div class="assay-legend">
+                <span class="legend-item"><i class="legend-swatch swatch-maint"></i><span id="leg-maint"></span></span>
+                <span class="legend-item"><i class="legend-swatch swatch-adopt"></i><span id="leg-adopt"></span></span>
+                <span class="legend-item"><i class="legend-swatch swatch-fit"></i><span id="leg-fit"></span></span>
+                <span class="legend-item"><i class="legend-swatch swatch-legal"></i><span id="leg-legal"></span></span>
+                <span class="legend-item"><i class="legend-swatch swatch-penalty"></i><span id="leg-penalty"></span></span>
+              </div>
+            </div>
+
+            <div id="results-container" class="results-stack" hidden></div>
+          </section>
+
+          <!-- Contenedor de vistas secundarias (Steps 4/5 y 5/5) -->
+          <section id="view-secondary" hidden></section>
+        </main>
+      </div>
+    </div>
+
+    <!-- Nivel 2: Export Slide-Over Sheet -->
+    <div id="export-sheet-backdrop" class="modal-backdrop sheet-backdrop" hidden>
+      <aside
+        class="export-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="export-sheet-title"
+      >
+        <div class="export-sheet-header">
+          <div>
+            <h2 class="export-sheet-title" id="export-sheet-title">
+              Exportar dictamen de auditoría
+            </h2>
+            <p class="export-sheet-sub">
+              Salidas generadas directamente por copyrepo.formatter sin modificar slugs owner/repo.
+            </p>
+          </div>
+          <button type="button" class="btn btn-compact" id="export-close-btn">
+            Cerrar
+          </button>
+        </div>
+
+        <div class="export-tabs" id="export-tabs" role="tablist" aria-label="Formatos de exportación"></div>
+
+        <div class="export-meter-row">
+          <span class="cell-mono" id="export-char-meter">0 / 1800 caracteres</span>
+          <div class="export-meter-bar" id="export-meter-bar">
+            <span class="export-meter-fill" id="export-meter-fill"></span>
+          </div>
+        </div>
+
+        <label class="visually-hidden" for="export-code-preview">Contenido de exportación</label>
+        <textarea
+          id="export-code-preview"
+          class="export-code-box"
+          readonly
+          spellcheck="false"
+        ></textarea>
+
+        <div class="export-sheet-footer">
+          <span class="inline-status" id="export-copy-status" aria-live="polite"></span>
+          <div class="export-footer-btns">
+            <button type="button" class="btn" id="export-download-btn">
+              Descargar archivo
+            </button>
+            <button type="button" class="btn btn-primary" id="export-copy-btn">
+              Copiar al portapapeles
+            </button>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Nivel 2: Paleta rápida de comandos (Ctrl+K) -->
+    <div id="cmd-palette-backdrop" class="modal-backdrop" hidden>
+      <div
+        class="cmd-palette"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cmd-palette-title"
+      >
+        <div class="cmd-palette-header">
+          <label class="field-label" for="cmd-palette-input" id="cmd-palette-title">
+            Ir a vista o ejecutar acción
+          </label>
+          <span class="cell-mono cmd-esc-hint">Esc para cerrar</span>
+        </div>
+        <input
+          type="text"
+          id="cmd-palette-input"
+          class="text-input"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded="true"
+          aria-controls="cmd-palette-list"
+          placeholder="Escribe para filtrar vistas, exportaciones o ejemplos…"
+          autocomplete="off"
+        />
+        <ul id="cmd-palette-list" class="cmd-list" role="listbox"></ul>
+      </div>
+    </div>
+
+    <!-- Nivel 3: Drawer de Ajustes, Diagnóstico (Doctor), Caché y Core Gaps -->
+    <div id="settings-drawer-backdrop" class="modal-backdrop sheet-backdrop" hidden>
+      <aside
+        class="settings-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-drawer-title"
+      >
+        <div class="export-sheet-header">
+          <div>
+            <h2 class="export-sheet-title" id="settings-drawer-title">
+              Ajustes y diagnóstico local
+            </h2>
+            <p class="export-sheet-sub" id="settings-drawer-sub">
+              Estado de fuentes externas, presencia de credenciales .env, caché SQLite y valores por defecto.
+            </p>
+          </div>
+          <button type="button" class="btn btn-compact" id="settings-close-btn">
+            Cerrar
+          </button>
+        </div>
+
+        <div class="settings-drawer-body" id="settings-drawer-body"></div>
+      </aside>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
