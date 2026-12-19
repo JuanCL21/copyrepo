@@ -18,12 +18,19 @@ from copyrepo.formatter import (
 )
 from copyrepo.models import AuditRequest, AuditResult, RepoCandidate
 
+from copyrepo_ui.credentials import (
+    KeyringBackend,
+    SOURCE_LABELS,
+    build_effective_settings,
+    resolve_credentials,
+)
 from copyrepo_ui.messages import (
     CORE_GAPS,
     FLAG_EXPLANATIONS,
     MESSAGES,
     explain_flag,
 )
+from copyrepo_ui.workspace import WorkspaceStore
 
 PARTIAL_STACK_ALIASES: tuple[str, ...] = (
     "c",
@@ -95,16 +102,28 @@ def inspect_core_capabilities() -> dict[str, Any]:
 def inspect_env_status(
     settings: Settings | None = None,
     dotenv_path: Path | None = None,
+    *,
+    workspace: WorkspaceStore | None = None,
+    keyring_backend: KeyringBackend | None = None,
+    environ: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Return boolean presence of .env credentials without EVER exposing secret values."""
-    cfg = settings or Settings.from_env(dotenv_path=dotenv_path)
-    env_file = dotenv_path if dotenv_path is not None else (project_root() / ".env")
+    """Return boolean presence & source of credentials without EVER exposing secret values."""
+    _ = settings
+    resolved = resolve_credentials(
+        workspace=workspace,
+        dotenv_path=dotenv_path,
+        keyring_backend=keyring_backend,
+        environ=environ,
+    )
     return {
-        "dotenv_present": env_file.is_file(),
-        "has_github_token": bool(cfg.github_token and cfg.github_token.strip()),
-        "has_ecosystems_mailto": bool(
-            cfg.ecosystems_mailto and cfg.ecosystems_mailto.strip()
-        ),
+        "dotenv_present": resolved.dotenv_present,
+        "has_github_token": bool(resolved.github_token),
+        "github_token_source": resolved.github_token_source,
+        "github_token_source_label": SOURCE_LABELS[resolved.github_token_source],
+        "keyring_available": resolved.keyring_available,
+        "keyring_has_token": resolved.keyring_has_token,
+        "has_ecosystems_mailto": bool(resolved.ecosystems_mailto),
+        "ecosystems_mailto_source": resolved.ecosystems_mailto_source,
     }
 
 
@@ -287,10 +306,26 @@ async def run_doctor_checks(
     settings: Settings | None = None,
     client: httpx.AsyncClient | None = None,
     dotenv_path: Path | None = None,
+    *,
+    workspace: WorkspaceStore | None = None,
+    keyring_backend: KeyringBackend | None = None,
+    environ: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Verify upstream API reachability, boolean env status, and cache health."""
-    cfg = settings or Settings.from_env(dotenv_path=dotenv_path)
-    env_info = inspect_env_status(cfg, dotenv_path=dotenv_path)
+    cfg, _resolved = build_effective_settings(
+        settings,
+        workspace=workspace,
+        dotenv_path=dotenv_path,
+        keyring_backend=keyring_backend,
+        environ=environ,
+    )
+    env_info = inspect_env_status(
+        settings,
+        dotenv_path=dotenv_path,
+        workspace=workspace,
+        keyring_backend=keyring_backend,
+        environ=environ,
+    )
     cache_info = inspect_cache_status(cfg)
 
     gh_headers = {

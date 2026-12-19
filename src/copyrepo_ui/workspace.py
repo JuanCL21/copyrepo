@@ -22,6 +22,7 @@ DEFAULT_FILTERS: dict[str, Any] = {
     "max_age_days": 540,
     "allow_agpl": False,
     "prefer_docker": False,
+    "ecosystems_mailto": "",
 }
 
 
@@ -111,6 +112,11 @@ class WorkspaceStore:
                 current["allow_agpl"] = bool(updates["allow_agpl"])
             if "prefer_docker" in updates:
                 current["prefer_docker"] = bool(updates["prefer_docker"])
+            if "ecosystems_mailto" in updates:
+                raw_mail = str(updates["ecosystems_mailto"] or "").strip()
+                if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_mail):
+                    raise ValueError("Invalid control character in ecosystems_mailto.")
+                current["ecosystems_mailto"] = raw_mail[:200]
             state["defaults"] = current
             self._write_unlocked(state)
             return dict(current)

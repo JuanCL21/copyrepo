@@ -10,6 +10,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from copyrepo.config import Settings
@@ -17,6 +18,11 @@ from copyrepo.models import AuditRequest, AuditResult
 from copyrepo.pipeline import run_audit
 
 from copyrepo_ui.core_adapter import enrich_result_for_ui
+from copyrepo_ui.credentials import (
+    KeyringBackend,
+    build_effective_settings,
+    default_keyring_backend,
+)
 from copyrepo_ui.messages import MESSAGES
 from copyrepo_ui.workspace import WorkspaceStore
 
@@ -96,11 +102,17 @@ class AuditJobManager:
         workspace: WorkspaceStore | None = None,
         audit_runner: AuditRunnerFn | None = None,
         heartbeat_seconds: float = 0.4,
+        dotenv_path: Path | None = None,
+        keyring_backend: KeyringBackend | None = None,
     ) -> None:
-        self._settings = settings or Settings.from_env()
+        self._settings = settings or Settings.from_env(dotenv_path=dotenv_path)
         self._workspace = workspace or WorkspaceStore()
         self._runner: AuditRunnerFn = audit_runner or _default_audit_runner
         self._heartbeat_seconds = max(0.05, heartbeat_seconds)
+        self._dotenv_path = dotenv_path
+        self._keyring: KeyringBackend = (
+            keyring_backend if keyring_backend is not None else default_keyring_backend()
+        )
         self._lock = asyncio.Lock()
         self._active_job: AuditJob | None = None
         self._jobs: collections.OrderedDict[str, AuditJob] = collections.OrderedDict()
@@ -171,9 +183,15 @@ class AuditJobManager:
             },
         )
         try:
-            result = await self._runner(job.request, self._settings)
+            effective_settings, _ = build_effective_settings(
+                self._settings,
+                workspace=self._workspace,
+                dotenv_path=self._dotenv_path,
+                keyring_backend=self._keyring,
+            )
+            result = await self._runner(job.request, effective_settings)
             hist_entry = self._workspace.record_audit(result)
-            enriched = enrich_result_for_ui(result, settings=self._settings)
+            enriched = enrich_result_for_ui(result, settings=effective_settings)
             job.finished_monotonic = time.perf_counter()
             job.history_id = hist_entry["id"]
             job.enriched_result = enriched

@@ -1625,6 +1625,33 @@ button.btn-danger:focus-visible {
   gap: 10px 12px;
 }
 
+.cred-form {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cred-feedback-box {
+  margin-top: 10px;
+}
+
+.cred-feedback-ok {
+  margin-top: 10px;
+  padding: 8px 12px;
+  background: var(--accent-cobalt-tint);
+  border-left: 3px solid var(--accent-cobalt);
+  color: var(--ink-primary);
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.cred-mailto-row {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--bg-canvas);
+}
+
 .gaps-list {
   display: flex;
   flex-direction: column;
