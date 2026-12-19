@@ -466,3 +466,20 @@ async def test_shadowed_warning_and_unavailable_keyring_via_api(
         assert r_save.status_code == 503
         assert "Almacén del sistema no disponible" in r_save.json()["detail"]
         assert FAKE_TOKEN not in r_save.text
+
+
+def test_credentials_ui_write_only_markup_and_readme_cg06() -> None:
+    root = Path(__file__).resolve().parents[1]
+    views_js = (root / "src" / "copyrepo_ui" / "static" / "views.js").read_text(
+        encoding="utf-8"
+    )
+    assert 'tokInput.type = "password"' in views_js
+    assert 'tokInput.autocomplete = "off"' in views_js
+    assert 'tokInput.value = ""' in views_js
+    assert "keyring-unavailable-notice" in views_js
+
+    readme_text = (root / "src" / "copyrepo_ui" / "README.md").read_text(
+        encoding="utf-8"
+    )
+    assert "CG-06" in readme_text
+    assert "keyring" in readme_text

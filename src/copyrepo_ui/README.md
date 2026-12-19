@@ -24,7 +24,10 @@ Opciones de línea de comandos:
   - **Lista corta:** Repositorios preseleccionados con notas técnicas persistentes.
   - **Exportar:** Salidas literales de `copyrepo.formatter` (`prompt` y `compact` con medidor `/ 1800 caracteres`, `human` y `json`).
   - **Paleta rápida (`Ctrl+K`):** Salto por teclado entre vistas, exportaciones y ejemplos.
-- **Nivel 3 — Ajustes y diagnóstico (`Doctor`):** Estado booleano de `.env` (`GITHUB_TOKEN`, `ECOSYSTEMS_MAILTO`), cuota restante de GitHub Core, latencia de proveedores, limpieza de expirados en caché SQLite y filtros por defecto.
+- **Nivel 3 — Ajustes, Credenciales y Diagnóstico (`Doctor`):**
+  - **Credenciales solo escritura:** Ingreso seguro de `GITHUB_TOKEN` (validado en vivo contra `GET /rate_limit` con cuota `> 60/h` y guardado en el almacén del sistema mediante `keyring` bajo servicio `"copyrepo"`, usuario `"GITHUB_TOKEN"`). Prioridad estricta: **variable de entorno > `.env` > almacén del sistema (`keyring`)**. El valor del token nunca vuelve al navegador ni se guarda en archivos del repositorio.
+  - **`ECOSYSTEMS_MAILTO`:** Correo de contacto no secreto almacenado en `defaults` de `~/.cache/copyrepo/ui_workspace.json`.
+  - **Diagnóstico y caché:** Cuota restante de GitHub Core, latencia de proveedores, limpieza de expirados en caché SQLite (`purge_expired`) y filtros por defecto.
 - **Seguridad y privacidad local:** Bind exclusivo en `127.0.0.1`, validación estricta de `Host` (`127.0.0.1`, `localhost`, `[::1]`) en todas las rutas y `Origin` coincidente en toda mutación (`403`), cero cabeceras CORS y fuentes `IBM Plex Sans/Mono` servidas localmente en `.woff2` (licencia `OFL.txt`, cero CDNs).
 
 ## Qué no hace (v1)
@@ -45,3 +48,4 @@ Opciones de línea de comandos:
 | `CG-03` | `AuditRequest` aún no soporta `--profile library\|app\|hardware` ni modo `Firmware`. | Introspecciona `AuditRequest.model_fields`; muestra `Aplicación (v0.4)` y `Hardware / Firmware (v0.4)` listos para activarse solos en v0.4. |
 | `CG-04` | Faltan señales anti-estrellas-falsas y comunidad (`contributors_count`, `STAR-ANOMALY`, HN). | Reserva la sección de comunidad en desglose y comparador, e incluye explicación humana de `STAR-ANOMALY`. |
 | `CG-05` | `scoring._STACK_ALIASES` no incluye aún `c`, `cpp`, `c++`, `swift`, `elixir`, `dart`, `scala`. | Muestra aviso informativo cuando se eligen esos stacks indicando que los +5 pts de encaje llegarán en v0.4. |
+| `CG-06` | El núcleo (CLI y MCP) aún no lee el almacén del sistema (`keyring`). | El `GITHUB_TOKEN` guardado desde la UI aplica automáticamente a `run_audit` y `doctor` en la UI, pero CLI/MCP siguen leyendo únicamente `env` / `.env` hasta v0.4. |

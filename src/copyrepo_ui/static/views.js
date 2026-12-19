@@ -1029,12 +1029,20 @@ export function createSettingsDrawerController(ctx) {
   let lastTriggerEl = null;
   let doctorReport = null;
   let doctorLoading = false;
+  let credQuota = null; // { rate_remaining, rate_limit }
+  let credFeedback = null; // { text, tone: "ok" | "warn" | "error" }
+  let credBusy = false;
 
   function currentEnv() {
-    return doctorReport?.env || ctx.state.meta?.env || {
+    return ctx.state.meta?.env || doctorReport?.env || {
       dotenv_present: false,
       has_github_token: false,
+      github_token_source: "none",
+      github_token_source_label: "No configurado",
+      keyring_available: true,
+      keyring_has_token: false,
       has_ecosystems_mailto: false,
+      ecosystems_mailto_source: "none",
     };
   }
 
@@ -1048,12 +1056,30 @@ export function createSettingsDrawerController(ctx) {
     };
   }
 
+  function syncEnvState(newEnv) {
+    if (!newEnv) return;
+    if (ctx.state.meta) {
+      ctx.state.meta.env = newEnv;
+    }
+    if (doctorReport) {
+      doctorReport.env = newEnv;
+    }
+  }
+
   async function runDoctor() {
     if (doctorLoading) return;
     doctorLoading = true;
     renderBody();
     try {
       doctorReport = await ctx.apiFetch("/api/doctor");
+      syncEnvState(doctorReport.env);
+      const ghApi = (doctorReport?.apis || []).find((a) => a.name === "github");
+      if (ghApi && ghApi.rate_remaining !== null && ghApi.rate_limit !== null) {
+        credQuota = {
+          rate_remaining: ghApi.rate_remaining,
+          rate_limit: ghApi.rate_limit,
+        };
+      }
     } catch (err) {
       ctx.setBanner(err.message, "error");
     } finally {
@@ -1071,7 +1097,255 @@ export function createSettingsDrawerController(ctx) {
     const stacks = ctx.state.meta?.capabilities?.stacks || [];
     const gaps = ctx.state.meta?.capabilities?.core_gaps || [];
 
-    /* Section 1: Doctor & .env Credentials */
+    const ghApi = (doctorReport?.apis || []).find((a) => a.name === "github");
+    const quotaObj =
+      credQuota ||
+      (ghApi && ghApi.rate_remaining !== null && ghApi.rate_limit !== null
+        ? { rate_remaining: ghApi.rate_remaining, rate_limit: ghApi.rate_limit }
+        : null);
+    const quotaText = quotaObj
+      ? `${quotaObj.rate_remaining} / ${quotaObj.rate_limit} req/h`
+      : S.githubQuotaUnknown;
+
+    /* Section 1: Write-only Credentials (GITHUB_TOKEN via keyring + ECOSYSTEMS_MAILTO) */
+    const secCred = document.createElement("section");
+    secCred.className = "drawer-section";
+    secCred.id = "credentials-section";
+
+    const credTitle = document.createElement("h3");
+    credTitle.className = "drawer-sec-title";
+    credTitle.textContent = S.credentialsSectionTitle;
+    secCred.appendChild(credTitle);
+
+    const credTable = document.createElement("table");
+    credTable.className = "kv-table";
+    for (const [k, v, okTone] of [
+      [S.credStatusLabel, env.has_github_token ? S.credConfigured : S.credUnconfigured, env.has_github_token],
+      [S.credSourceLabel, env.github_token_source_label || S.credUnconfigured, env.has_github_token],
+      [S.githubQuotaLabel, quotaText, true],
+      [S.envDotenvLabel, env.dotenv_present ? S.envPresent : S.envMissing, env.dotenv_present],
+    ]) {
+      const tr = document.createElement("tr");
+      const tdK = document.createElement("td");
+      tdK.textContent = k;
+      const tdV = document.createElement("td");
+      tdV.textContent = v;
+      if (!okTone) tdV.style.color = "var(--warn-ochre)";
+      tr.append(tdK, tdV);
+      credTable.appendChild(tr);
+    }
+    secCred.appendChild(credTable);
+
+    if (!env.keyring_available) {
+      const krNotice = document.createElement("div");
+      krNotice.className = "stack-notice";
+      krNotice.id = "keyring-unavailable-notice";
+      krNotice.textContent = S.credKeyringUnavailable;
+      secCred.appendChild(krNotice);
+    }
+
+    // Strictly render the 5,000/h hint ONLY when GITHUB_TOKEN is NOT configured
+    if (!env.has_github_token) {
+      const hintBox = document.createElement("div");
+      hintBox.className = "stack-notice";
+      hintBox.id = "github-token-hint";
+      hintBox.textContent = S.githubTokenHint;
+      secCred.appendChild(hintBox);
+    }
+
+    // Write-only token form (value never returns from server and clears on submit)
+    const tokenForm = document.createElement("form");
+    tokenForm.className = "cred-form";
+    tokenForm.setAttribute("autocomplete", "off");
+
+    const tokGroup = document.createElement("div");
+    tokGroup.className = "field-group";
+    const tokLbl = document.createElement("label");
+    tokLbl.className = "field-label";
+    tokLbl.htmlFor = "github-token-input";
+    tokLbl.textContent = S.credInputLabel;
+
+    const tokInput = document.createElement("input");
+    tokInput.type = "password";
+    tokInput.id = "github-token-input";
+    tokInput.className = "text-input mono-input";
+    tokInput.autocomplete = "off";
+    tokInput.spellcheck = false;
+    tokInput.placeholder = S.credInputPlaceholder;
+    tokInput.disabled = !env.keyring_available || credBusy;
+    tokGroup.append(tokLbl, tokInput);
+    tokenForm.appendChild(tokGroup);
+
+    const credBtns = document.createElement("div");
+    credBtns.className = "drawer-actions-row";
+
+    const saveTokBtn = document.createElement("button");
+    saveTokBtn.type = "submit";
+    saveTokBtn.id = "cred-save-btn";
+    saveTokBtn.className = "btn btn-primary btn-compact";
+    saveTokBtn.textContent = S.credSaveBtn;
+    saveTokBtn.disabled = !env.keyring_available || credBusy;
+
+    const testTokBtn = document.createElement("button");
+    testTokBtn.type = "button";
+    testTokBtn.id = "cred-test-btn";
+    testTokBtn.className = "btn btn-compact";
+    testTokBtn.textContent = S.credTestBtn;
+    testTokBtn.disabled = !env.has_github_token || credBusy;
+
+    const delTokBtn = document.createElement("button");
+    delTokBtn.type = "button";
+    delTokBtn.id = "cred-delete-btn";
+    delTokBtn.className = "btn btn-compact";
+    delTokBtn.textContent = S.credDeleteBtn;
+    delTokBtn.disabled = !env.keyring_has_token || credBusy;
+
+    credBtns.append(saveTokBtn, testTokBtn, delTokBtn);
+    tokenForm.appendChild(credBtns);
+
+    tokenForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const rawValue = tokInput.value;
+      tokInput.value = ""; // Immediately clear write-only password field
+      credBusy = true;
+      credFeedback = { text: S.credSavingMsg, tone: "ok" };
+      renderBody();
+      try {
+        const res = await ctx.apiFetch("/api/credentials/github", {
+          method: "POST",
+          body: JSON.stringify({ token: rawValue }),
+        });
+        syncEnvState(res.env);
+        credQuota = {
+          rate_remaining: res.rate_remaining,
+          rate_limit: res.rate_limit,
+        };
+        credFeedback = {
+          text: res.message,
+          tone: res.shadowed ? "warn" : "ok",
+        };
+      } catch (err) {
+        credFeedback = { text: err.message, tone: "error" };
+      } finally {
+        credBusy = false;
+        if (!backdrop.hidden) renderBody();
+      }
+    });
+
+    testTokBtn.addEventListener("click", async () => {
+      credBusy = true;
+      credFeedback = { text: S.credTestingMsg, tone: "ok" };
+      renderBody();
+      try {
+        const res = await ctx.apiFetch("/api/credentials/github/test", {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        syncEnvState(res.env);
+        credQuota = {
+          rate_remaining: res.rate_remaining,
+          rate_limit: res.rate_limit,
+        };
+        credFeedback = {
+          text: `${res.message} (${res.rate_remaining} / ${res.rate_limit} req/h)`,
+          tone: "ok",
+        };
+      } catch (err) {
+        credFeedback = { text: err.message, tone: "error" };
+      } finally {
+        credBusy = false;
+        if (!backdrop.hidden) renderBody();
+      }
+    });
+
+    delTokBtn.addEventListener("click", async () => {
+      credBusy = true;
+      renderBody();
+      try {
+        const res = await ctx.apiFetch("/api/credentials/github", {
+          method: "DELETE",
+        });
+        syncEnvState(res.env);
+        if (!res.env.has_github_token) {
+          credQuota = null;
+        }
+        credFeedback = {
+          text: res.message,
+          tone: res.env.has_github_token ? "warn" : "ok",
+        };
+      } catch (err) {
+        credFeedback = { text: err.message, tone: "error" };
+      } finally {
+        credBusy = false;
+        if (!backdrop.hidden) renderBody();
+      }
+    });
+
+    secCred.appendChild(tokenForm);
+
+    if (credFeedback && credFeedback.text) {
+      const fb = document.createElement("div");
+      fb.id = "cred-feedback";
+      fb.setAttribute("role", "status");
+      fb.setAttribute("aria-live", "polite");
+      fb.className =
+        credFeedback.tone === "error"
+          ? "alert-banner cred-feedback-box"
+          : credFeedback.tone === "warn"
+            ? "stack-notice cred-feedback-box"
+            : "cred-feedback-ok";
+      fb.textContent = credFeedback.text;
+      secCred.appendChild(fb);
+    }
+
+    // Non-secret ECOSYSTEMS_MAILTO stored in ui_workspace.json defaults
+    const mailWrap = document.createElement("div");
+    mailWrap.className = "cred-mailto-row";
+    const mailGroup = document.createElement("div");
+    mailGroup.className = "field-group";
+    const mailLbl = document.createElement("label");
+    mailLbl.className = "field-label";
+    mailLbl.htmlFor = "cred-mailto-input";
+    mailLbl.textContent = S.credMailtoLabel;
+    const mailIn = document.createElement("input");
+    mailIn.type = "email";
+    mailIn.id = "cred-mailto-input";
+    mailIn.className = "text-input";
+    mailIn.placeholder = S.credMailtoPlaceholder;
+    mailIn.value = String(defaults.ecosystems_mailto || "");
+    mailGroup.append(mailLbl, mailIn);
+
+    const mailActions = document.createElement("div");
+    mailActions.className = "drawer-actions-row";
+    const mailStatus = document.createElement("span");
+    mailStatus.className = "inline-status";
+    mailStatus.setAttribute("aria-live", "polite");
+    const mailSaveBtn = document.createElement("button");
+    mailSaveBtn.type = "button";
+    mailSaveBtn.id = "cred-mailto-save-btn";
+    mailSaveBtn.className = "btn btn-compact";
+    mailSaveBtn.textContent = S.credMailtoSaveBtn;
+    mailSaveBtn.addEventListener("click", async () => {
+      try {
+        const res = await ctx.apiFetch("/api/defaults", {
+          method: "PUT",
+          body: JSON.stringify({ ecosystems_mailto: mailIn.value.trim() }),
+        });
+        if (ctx.state.meta) {
+          ctx.state.meta.defaults = res.defaults;
+        }
+        mailStatus.textContent = S.credMailtoSavedMsg;
+      } catch (err) {
+        ctx.setBanner(err.message, "error");
+      }
+    });
+    mailActions.append(mailSaveBtn, mailStatus);
+    mailWrap.append(mailGroup, mailActions);
+    secCred.appendChild(mailWrap);
+
+    bodyEl.appendChild(secCred);
+
+    /* Section 2: Upstream API Doctor */
     const secDoc = document.createElement("section");
     secDoc.className = "drawer-section";
 
@@ -1083,7 +1357,7 @@ export function createSettingsDrawerController(ctx) {
 
     const runBtn = document.createElement("button");
     runBtn.type = "button";
-    runBtn.className = "btn btn-primary btn-compact";
+    runBtn.className = "btn btn-compact";
     runBtn.id = "run-doctor-btn";
     runBtn.disabled = doctorLoading;
     runBtn.textContent = S.runDoctorBtn;
@@ -1098,44 +1372,9 @@ export function createSettingsDrawerController(ctx) {
       secDoc.appendChild(loadingP);
     }
 
-    const ghApi = (doctorReport?.apis || []).find((a) => a.name === "github");
-    const quotaText =
-      ghApi && ghApi.rate_remaining !== null && ghApi.rate_limit !== null
-        ? `${ghApi.rate_remaining} / ${ghApi.rate_limit} req/h`
-        : S.githubQuotaUnknown;
-
-    const envTable = document.createElement("table");
-    envTable.className = "kv-table";
-    for (const [k, v, okTone] of [
-      [S.envDotenvLabel, env.dotenv_present ? S.envPresent : S.envMissing, env.dotenv_present],
-      [S.envTokenLabel, env.has_github_token ? S.secretConfigured : S.secretMissing, env.has_github_token],
-      [S.envMailtoLabel, env.has_ecosystems_mailto ? S.secretConfigured : S.secretMissing, env.has_ecosystems_mailto],
-      [S.githubQuotaLabel, quotaText, true],
-    ]) {
-      const tr = document.createElement("tr");
-      const tdK = document.createElement("td");
-      tdK.textContent = k;
-      const tdV = document.createElement("td");
-      tdV.textContent = v;
-      if (!okTone) tdV.style.color = "var(--warn-ochre)";
-      tr.append(tdK, tdV);
-      envTable.appendChild(tr);
-    }
-    secDoc.appendChild(envTable);
-
-    // Strictly render the 5,000/h hint ONLY when GITHUB_TOKEN is NOT configured
-    if (!env.has_github_token) {
-      const hintBox = document.createElement("div");
-      hintBox.className = "stack-notice";
-      hintBox.id = "github-token-hint";
-      hintBox.textContent = S.githubTokenHint;
-      secDoc.appendChild(hintBox);
-    }
-
     if (doctorReport && Array.isArray(doctorReport.apis)) {
       const apiTable = document.createElement("table");
       apiTable.className = "kv-table";
-      apiTable.style.marginTop = "10px";
       const apiLabels = {
         github: S.apiGithub,
         depsdev: S.apiDepsdev,
