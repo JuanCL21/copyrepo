@@ -67,6 +67,9 @@
             Auditar capacidades técnicas
           </h2>
           <div class="topbar-actions">
+            <button type="button" class="btn" id="top-palette-btn">
+              Comandos (Ctrl+K)
+            </button>
             <button type="button" class="btn" id="top-export-btn" disabled>
               Exportar resultado
             </button>
@@ -197,6 +200,88 @@
           <!-- Contenedor de vistas secundarias (Steps 4/5 y 5/5) -->
           <section id="view-secondary" hidden></section>
         </main>
+      </div>
+    </div>
+
+    <!-- Nivel 2: Export Slide-Over Sheet -->
+    <div id="export-sheet-backdrop" class="modal-backdrop sheet-backdrop" hidden>
+      <aside
+        class="export-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="export-sheet-title"
+      >
+        <div class="export-sheet-header">
+          <div>
+            <h2 class="export-sheet-title" id="export-sheet-title">
+              Exportar dictamen de auditoría
+            </h2>
+            <p class="export-sheet-sub">
+              Salidas generadas directamente por copyrepo.formatter sin modificar slugs owner/repo.
+            </p>
+          </div>
+          <button type="button" class="btn btn-compact" id="export-close-btn">
+            Cerrar
+          </button>
+        </div>
+
+        <div class="export-tabs" id="export-tabs" role="tablist" aria-label="Formatos de exportación"></div>
+
+        <div class="export-meter-row">
+          <span class="cell-mono" id="export-char-meter">0 / 1800 caracteres</span>
+          <div class="export-meter-bar" id="export-meter-bar">
+            <span class="export-meter-fill" id="export-meter-fill"></span>
+          </div>
+        </div>
+
+        <label class="visually-hidden" for="export-code-preview">Contenido de exportación</label>
+        <textarea
+          id="export-code-preview"
+          class="export-code-box"
+          readonly
+          spellcheck="false"
+        ></textarea>
+
+        <div class="export-sheet-footer">
+          <span class="inline-status" id="export-copy-status" aria-live="polite"></span>
+          <div class="export-footer-btns">
+            <button type="button" class="btn" id="export-download-btn">
+              Descargar archivo
+            </button>
+            <button type="button" class="btn btn-primary" id="export-copy-btn">
+              Copiar al portapapeles
+            </button>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Nivel 2: Paleta rápida de comandos (Ctrl+K) -->
+    <div id="cmd-palette-backdrop" class="modal-backdrop" hidden>
+      <div
+        class="cmd-palette"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cmd-palette-title"
+      >
+        <div class="cmd-palette-header">
+          <label class="field-label" for="cmd-palette-input" id="cmd-palette-title">
+            Ir a vista o ejecutar acción
+          </label>
+          <span class="cell-mono cmd-esc-hint">Esc para cerrar</span>
+        </div>
+        <input
+          type="text"
+          id="cmd-palette-input"
+          class="text-input"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded="true"
+          aria-controls="cmd-palette-list"
+          placeholder="Escribe para filtrar vistas, exportaciones o ejemplos…"
+          autocomplete="off"
+        />
+        <ul id="cmd-palette-list" class="cmd-list" role="listbox"></ul>
       </div>
     </div>
 

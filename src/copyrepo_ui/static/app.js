@@ -4,7 +4,20 @@
  */
 
 import { STRINGS, describeFlag } from "/strings.es.js";
-import { createAssayBarDOM } from "/assay.js";
+import {
+  cleanGithubShortcodes,
+  createAssayBarDOM,
+  createLicenseValueDOM,
+  fmtCompactNumber,
+  fmtRelativeAge,
+} from "/assay.js";
+import {
+  createCommandPaletteController,
+  createExportSheetController,
+  renderCompareView,
+  renderHistoryView,
+  renderShortlistView,
+} from "/views.js";
 
 const state = {
   activeView: "workbench",
@@ -55,37 +68,13 @@ const els = {
   compareCount: document.getElementById("compare-count"),
   historyCount: document.getElementById("history-count"),
   shortlistCount: document.getElementById("shortlist-count"),
+  topPaletteBtn: document.getElementById("top-palette-btn"),
   topExportBtn: document.getElementById("top-export-btn"),
   topSettingsBtn: document.getElementById("top-settings-btn"),
 };
 
-function fmtCompactNumber(val) {
-  if (val === null || val === undefined) return STRINGS.breakdown.na;
-  const n = Number(val);
-  if (!Number.isFinite(n)) return STRINGS.breakdown.na;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
-  return String(n);
-}
-
-function cleanGithubShortcodes(text) {
-  if (!text) return "";
-  return String(text)
-    .replace(/:[a-z0-9_+-]+:/gi, " ")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-}
-
-function fmtRelativeAge(isoStr) {
-  if (!isoStr) return STRINGS.breakdown.na;
-  const dt = new Date(isoStr);
-  if (Number.isNaN(dt.getTime())) return STRINGS.breakdown.na;
-  const days = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 86_400_000));
-  if (days === 0) return "hoy";
-  if (days < 30) return `hace ${days} d`;
-  if (days < 365) return `hace ${Math.floor(days / 30)} m`;
-  return `hace ${Math.floor(days / 365)} a`;
-}
+let exportController = null;
+let paletteController = null;
 
 function setBanner(message, kind = "error") {
   if (!message) {
@@ -784,31 +773,7 @@ function renderAuditResults(enrichedData) {
       const licLbl = document.createElement("span");
       licLbl.className = "mobile-cell-label";
       licLbl.textContent = STRINGS.results.colLicense;
-      licCell.appendChild(licLbl);
-      const rawLic = String(scored.effective_license || "N/A").trim();
-      const licLow = rawLic.toLowerCase();
-      if (licLow === "non-standard" || licLow === "noassertion" || licLow === "other") {
-        const badge = document.createElement("span");
-        badge.className = "license-warn-badge";
-        badge.tabIndex = 0;
-        badge.textContent = STRINGS.licenseSpecial.nonStandardLabel;
-        badge.dataset.tip = STRINGS.licenseSpecial.nonStandardDetail;
-        badge.setAttribute("aria-label", `${STRINGS.licenseSpecial.nonStandardLabel}. ${STRINGS.licenseSpecial.nonStandardDetail}`);
-        licCell.appendChild(badge);
-      } else if (!rawLic || licLow === "n/a") {
-        const badge = document.createElement("span");
-        badge.className = "license-warn-badge";
-        badge.tabIndex = 0;
-        badge.textContent = STRINGS.licenseSpecial.missingLabel;
-        badge.dataset.tip = STRINGS.licenseSpecial.missingDetail;
-        badge.setAttribute("aria-label", `${STRINGS.licenseSpecial.missingLabel}. ${STRINGS.licenseSpecial.missingDetail}`);
-        licCell.appendChild(badge);
-      } else {
-        const licVal = document.createElement("span");
-        licVal.className = "cell-mono";
-        licVal.textContent = rawLic;
-        licCell.appendChild(licVal);
-      }
+      licCell.append(licLbl, createLicenseValueDOM(scored.effective_license));
 
       // Cell 5: Daily Adoption (Stars + Downloads/Dependents)
       const adoptCell = document.createElement("div");
@@ -917,7 +882,67 @@ function renderAuditResults(enrichedData) {
   }
 }
 
+function populateFormFromSummary(targetsSummary, stackVal) {
+  if (targetsSummary && targetsSummary.length > 0) {
+    state.targets = targetsSummary.slice(0, 5).map((t) => ({
+      name: t.name || "",
+      queries: Array.isArray(t.queries) ? t.queries.join(", ") : String(t.queries || ""),
+    }));
+    renderTargetRows();
+  }
+  if (stackVal !== undefined) {
+    const val = stackVal || "";
+    if (els.stackSelect.querySelector(`option[value="${val}"]`)) {
+      els.stackSelect.value = val;
+      updateStackNotice();
+    }
+  }
+  switchView("workbench");
+  els.runAuditBtn.focus();
+}
+
+function loadSavedAuditIntoWorkbench(enrichedData) {
+  state.currentAuditData = enrichedData;
+  const req = enrichedData?.audit?.request;
+  if (req && Array.isArray(req.targets)) {
+    state.targets = req.targets.slice(0, 5).map((t) => ({
+      name: t.name || "",
+      queries: Array.isArray(t.queries) ? t.queries.join(", ") : "",
+    }));
+    renderTargetRows();
+    const stVal = req.stack || "";
+    if (els.stackSelect.querySelector(`option[value="${stVal}"]`)) {
+      els.stackSelect.value = stVal;
+      updateStackNotice();
+    }
+  }
+  updateCountsUI();
+  switchView("workbench");
+  renderAuditResults(enrichedData);
+}
+
+function buildViewContext() {
+  return {
+    state,
+    apiFetch,
+    setBanner,
+    updateCountsUI,
+    switchView,
+    toggleShortlistRepo,
+    applyExampleToForm,
+    populateFormFromSummary,
+    loadSavedAuditIntoWorkbench,
+  };
+}
+
 function switchView(viewName) {
+  if (viewName === "export") {
+    if (exportController) {
+      exportController.open("prompt", els.topExportBtn);
+    }
+    return;
+  }
+
   state.activeView = viewName;
   document.querySelectorAll(".rail-link").forEach((btn) => {
     if (btn.dataset.view === viewName) {
@@ -931,35 +956,41 @@ function switchView(viewName) {
     els.viewHeading.textContent = STRINGS.workbench.heading;
     els.viewWorkbench.hidden = false;
     els.viewSecondary.hidden = true;
+    renderAuditResultsIfPresent();
     return;
   }
 
   els.viewWorkbench.hidden = true;
   els.viewSecondary.hidden = false;
+  const ctx = buildViewContext();
 
-  const titles = {
-    compare: STRINGS.nav.compare,
-    history: STRINGS.nav.history,
-    shortlist: STRINGS.nav.shortlist,
-    export: STRINGS.nav.exportBtn,
-    settings: STRINGS.nav.settingsBtn,
-  };
-  const descriptions = {
-    compare: STRINGS.placeholders.comparePending,
-    history: STRINGS.placeholders.historyPending,
-    shortlist: STRINGS.placeholders.shortlistPending,
-    export: STRINGS.placeholders.exportPending,
-    settings: STRINGS.placeholders.settingsPending,
-  };
+  if (viewName === "compare") {
+    els.viewHeading.textContent = STRINGS.compare.heading;
+    renderCompareView(els.viewSecondary, ctx);
+    return;
+  }
 
-  els.viewHeading.textContent = titles[viewName] || STRINGS.placeholders.level2PendingTitle;
+  if (viewName === "history") {
+    els.viewHeading.textContent = STRINGS.history.heading;
+    renderHistoryView(els.viewSecondary, ctx);
+    return;
+  }
+
+  if (viewName === "shortlist") {
+    els.viewHeading.textContent = STRINGS.shortlist.heading;
+    renderShortlistView(els.viewSecondary, ctx);
+    return;
+  }
+
+  // Settings (Step 5/5)
+  els.viewHeading.textContent = STRINGS.nav.settingsBtn;
   els.viewSecondary.innerHTML = "";
   const sheet = document.createElement("div");
   sheet.className = "placeholder-sheet";
   const h2 = document.createElement("h2");
-  h2.textContent = titles[viewName] || STRINGS.placeholders.level2PendingTitle;
+  h2.textContent = STRINGS.nav.settingsBtn;
   const p = document.createElement("p");
-  p.textContent = descriptions[viewName] || "";
+  p.textContent = STRINGS.placeholders.settingsPending;
   const backBtn = document.createElement("button");
   backBtn.type = "button";
   backBtn.className = "btn btn-primary";
@@ -967,6 +998,12 @@ function switchView(viewName) {
   backBtn.addEventListener("click", () => switchView("workbench"));
   sheet.append(h2, p, backBtn);
   els.viewSecondary.appendChild(sheet);
+}
+
+function renderAuditResultsIfPresent() {
+  if (state.currentAuditData) {
+    renderAuditResults(state.currentAuditData);
+  }
 }
 
 async function initApp() {
@@ -994,8 +1031,39 @@ async function initApp() {
   document.querySelectorAll(".rail-link").forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
   });
-  els.topExportBtn.addEventListener("click", () => switchView("export"));
+
+  exportController = createExportSheetController(buildViewContext());
+  paletteController = createCommandPaletteController(buildViewContext(), exportController);
+
+  els.topPaletteBtn.addEventListener("click", () =>
+    paletteController.open(els.topPaletteBtn)
+  );
+  els.topExportBtn.addEventListener("click", () =>
+    exportController.open("prompt", els.topExportBtn)
+  );
   els.topSettingsBtn.addEventListener("click", () => switchView("settings"));
+
+  document.addEventListener("keydown", (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+      ev.preventDefault();
+      if (paletteController.isOpen()) {
+        paletteController.close(true);
+      } else {
+        if (exportController.isOpen()) exportController.close();
+        paletteController.open(document.activeElement);
+      }
+      return;
+    }
+    if (ev.key === "Escape") {
+      if (paletteController && paletteController.isOpen()) {
+        ev.preventDefault();
+        paletteController.close(true);
+      } else if (exportController && exportController.isOpen()) {
+        ev.preventDefault();
+        exportController.close();
+      }
+    }
+  });
 
   try {
     const [meta, hist, sl] = await Promise.all([

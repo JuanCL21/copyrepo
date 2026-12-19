@@ -8,6 +8,67 @@
 
 import { STRINGS } from "/strings.es.js";
 
+export function cleanGithubShortcodes(text) {
+  if (!text) return "";
+  return String(text)
+    .replace(/:[a-z0-9_+-]+:/gi, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+export function fmtCompactNumber(val) {
+  if (val === null || val === undefined) return STRINGS.breakdown.na;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return STRINGS.breakdown.na;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  return String(n);
+}
+
+export function fmtRelativeAge(isoStr) {
+  if (!isoStr) return STRINGS.breakdown.na;
+  const dt = new Date(isoStr);
+  if (Number.isNaN(dt.getTime())) return STRINGS.breakdown.na;
+  const days = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 86_400_000));
+  if (days === 0) return "hoy";
+  if (days < 30) return `hace ${days} d`;
+  if (days < 365) return `hace ${Math.floor(days / 30)} m`;
+  return `hace ${Math.floor(days / 365)} a`;
+}
+
+export function createLicenseValueDOM(effectiveLicense) {
+  const rawLic = String(effectiveLicense || "N/A").trim();
+  const licLow = rawLic.toLowerCase();
+  if (licLow === "non-standard" || licLow === "noassertion" || licLow === "other") {
+    const badge = document.createElement("span");
+    badge.className = "license-warn-badge";
+    badge.tabIndex = 0;
+    badge.textContent = STRINGS.licenseSpecial.nonStandardLabel;
+    badge.dataset.tip = STRINGS.licenseSpecial.nonStandardDetail;
+    badge.setAttribute(
+      "aria-label",
+      `${STRINGS.licenseSpecial.nonStandardLabel}. ${STRINGS.licenseSpecial.nonStandardDetail}`
+    );
+    return badge;
+  }
+  if (!rawLic || licLow === "n/a") {
+    const badge = document.createElement("span");
+    badge.className = "license-warn-badge";
+    badge.tabIndex = 0;
+    badge.textContent = STRINGS.licenseSpecial.missingLabel;
+    badge.dataset.tip = STRINGS.licenseSpecial.missingDetail;
+    badge.setAttribute(
+      "aria-label",
+      `${STRINGS.licenseSpecial.missingLabel}. ${STRINGS.licenseSpecial.missingDetail}`
+    );
+    return badge;
+  }
+  const licVal = document.createElement("span");
+  licVal.className = "cell-mono";
+  licVal.textContent = rawLic;
+  return licVal;
+}
+
 export function computeAssayGeometry(scoreObj) {
   const maint = Math.max(0, Number(scoreObj?.maintenance) || 0);
   const adopt = Math.max(0, Number(scoreObj?.adoption) || 0);

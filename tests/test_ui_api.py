@@ -360,3 +360,12 @@ async def test_static_workbench_shell_and_assets_served_on_loopback(tmp_path: Pa
         r_strings = await client.get("/strings.es.js")
         assert r_strings.status_code == 200
         assert "Control USB HID" in r_strings.text
+
+        r_assay = await client.get("/assay.js")
+        assert r_assay.status_code == 200
+        assert "computeAssayGeometry" in r_assay.text
+
+        r_views = await client.get("/views.js")
+        assert r_views.status_code == 200
+        assert "renderCompareView" in r_views.text
+        assert "createCommandPaletteController" in r_views.text
