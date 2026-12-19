@@ -15,6 +15,16 @@ MESSAGES: dict[str, str] = {
     "shortlist_not_found": "El repositorio no está en la lista corta.",
     "port_in_use": "El puerto {port} ya está ocupado en 127.0.0.1. Ejecuta de nuevo indicando otro puerto con --port <numero>.",
     "stack_alias_notice": "En core v0.3.0 la búsqueda en GitHub filtra por este lenguaje, pero los +5 pts de encaje de stack llegarán en v0.4 (CG-05).",
+    "token_malformed": "El token no es válido: debe ser texto ASCII sin espacios ni caracteres de control.",
+    "token_invalid": "GitHub rechazó el token o no aplicó autenticación (cuota <= 60/h). El token no se guardó.",
+    "token_network_error": "No se pudo contactar a GitHub; el token no se guardó.",
+    "token_missing": "No hay ningún GITHUB_TOKEN configurado para probar.",
+    "token_saved": "Token verificado y guardado en el almacén del sistema.",
+    "token_saved_shadowed": "Guardado en el almacén del sistema, pero en uso: {source_label}. Elimina ese token para usar el guardado.",
+    "token_deleted": "Token eliminado del almacén del sistema.",
+    "token_deleted_still_active": "Eliminado del almacén del sistema, pero sigue activo el token de: {source_label}.",
+    "token_test_ok": "Token válido y operativo.",
+    "keyring_unavailable": "Almacén del sistema no disponible.",
 }
 
 FLAG_EXPLANATIONS: dict[str, dict[str, Any]] = {
@@ -123,5 +133,11 @@ CORE_GAPS: tuple[dict[str, str], ...] = (
         "title": "Alias de encaje para C/C++, Swift, Elixir, Dart y Scala",
         "status": "Pendiente en core v0.4",
         "summary": "GitHub filtra por lenguaje en la búsqueda, pero la tabla de +5 pts de encaje en scoring.py aún no incluye estos stacks.",
+    },
+    {
+        "id": "CG-06",
+        "title": "Lectura de keyring en el núcleo (CLI y MCP)",
+        "status": "Pendiente en core v0.4",
+        "summary": "El núcleo (CLI/MCP) aún no lee el almacén del sistema (keyring); el GITHUB_TOKEN guardado desde la UI solo aplica a la interfaz web.",
     },
 )
