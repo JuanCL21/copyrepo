@@ -285,6 +285,32 @@
       </div>
     </div>
 
+    <!-- Nivel 3: Drawer de Ajustes, Diagnóstico (Doctor), Caché y Core Gaps -->
+    <div id="settings-drawer-backdrop" class="modal-backdrop sheet-backdrop" hidden>
+      <aside
+        class="settings-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-drawer-title"
+      >
+        <div class="export-sheet-header">
+          <div>
+            <h2 class="export-sheet-title" id="settings-drawer-title">
+              Ajustes y diagnóstico local
+            </h2>
+            <p class="export-sheet-sub" id="settings-drawer-sub">
+              Estado de fuentes externas, presencia de credenciales .env, caché SQLite y valores por defecto.
+            </p>
+          </div>
+          <button type="button" class="btn btn-compact" id="settings-close-btn">
+            Cerrar
+          </button>
+        </div>
+
+        <div class="settings-drawer-body" id="settings-drawer-body"></div>
+      </aside>
+    </div>
+
     <script type="module" src="/app.js"></script>
   </body>
 </html>

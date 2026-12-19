@@ -1438,7 +1438,8 @@ button.btn-danger:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 8px 14px;
+  flex-wrap: wrap;
   padding: 8px 12px;
   background: var(--bg-subtle);
   border: 1px solid var(--border-line);
@@ -1446,8 +1447,8 @@ button.btn-danger:focus-visible {
 }
 
 .export-meter-bar {
-  flex: 1;
-  max-width: 220px;
+  flex: 1 1 140px;
+  max-width: 240px;
   height: 8px;
   background: var(--bg-canvas);
   border: 1px solid var(--border-strong);
@@ -1553,8 +1554,109 @@ button.btn-danger:focus-visible {
   color: var(--ink-muted);
 }
 
+/* Level 3: Settings & Doctor Slide-Over Drawer */
+.settings-drawer {
+  background: var(--bg-sheet);
+  border-left: 1px solid var(--border-strong);
+  width: min(620px, 100vw);
+  height: 100vh;
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding-right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.drawer-section {
+  border-bottom: 1px solid var(--border-line);
+  padding-bottom: 16px;
+}
+
+.drawer-section:last-child {
+  border-bottom: none;
+  padding-bottom: 4px;
+}
+
+.drawer-sec-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.drawer-sec-title {
+  margin: 0 0 8px;
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.drawer-sec-header .drawer-sec-title {
+  margin-bottom: 0;
+}
+
+.breakable-path {
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  font-size: 0.79rem;
+}
+
+.drawer-actions-row {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.drawer-defaults-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.gaps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gap-item {
+  padding: 9px 11px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-line);
+  border-radius: var(--radius-sm);
+}
+
+.gap-item-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.85rem;
+}
+
 @media (max-width: 900px) {
   .shortlist-top-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .export-sheet,
+  .settings-drawer {
+    padding: 16px 14px;
+  }
+
+  .drawer-defaults-grid {
     grid-template-columns: 1fr;
   }
 }

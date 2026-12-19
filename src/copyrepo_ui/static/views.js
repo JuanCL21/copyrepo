@@ -1010,3 +1010,431 @@ export function createCommandPaletteController(ctx, exportController) {
 
   return { open, close, isOpen: () => !backdrop.hidden };
 }
+
+/* ── 6. Level 3: Settings & Doctor Slide-Over Drawer Controller ─────────── */
+
+function fmtBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return "0 B";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function createSettingsDrawerController(ctx) {
+  const backdrop = document.getElementById("settings-drawer-backdrop");
+  const closeBtn = document.getElementById("settings-close-btn");
+  const bodyEl = document.getElementById("settings-drawer-body");
+
+  let lastTriggerEl = null;
+  let doctorReport = null;
+  let doctorLoading = false;
+
+  function currentEnv() {
+    return doctorReport?.env || ctx.state.meta?.env || {
+      dotenv_present: false,
+      has_github_token: false,
+      has_ecosystems_mailto: false,
+    };
+  }
+
+  function currentCache() {
+    return doctorReport?.cache || ctx.state.meta?.cache || {
+      path: "~/.cache/copyrepo/cache.db",
+      exists: false,
+      journal_mode: null,
+      ttl_seconds: 86400,
+      size_bytes: 0,
+    };
+  }
+
+  async function runDoctor() {
+    if (doctorLoading) return;
+    doctorLoading = true;
+    renderBody();
+    try {
+      doctorReport = await ctx.apiFetch("/api/doctor");
+    } catch (err) {
+      ctx.setBanner(err.message, "error");
+    } finally {
+      doctorLoading = false;
+      if (!backdrop.hidden) renderBody();
+    }
+  }
+
+  function renderBody() {
+    bodyEl.innerHTML = "";
+    const S = STRINGS.settingsDrawer;
+    const env = currentEnv();
+    const cache = currentCache();
+    const defaults = ctx.state.meta?.defaults || {};
+    const stacks = ctx.state.meta?.capabilities?.stacks || [];
+    const gaps = ctx.state.meta?.capabilities?.core_gaps || [];
+
+    /* Section 1: Doctor & .env Credentials */
+    const secDoc = document.createElement("section");
+    secDoc.className = "drawer-section";
+
+    const docHeader = document.createElement("div");
+    docHeader.className = "drawer-sec-header";
+    const docTitle = document.createElement("h3");
+    docTitle.className = "drawer-sec-title";
+    docTitle.textContent = S.doctorSectionTitle;
+
+    const runBtn = document.createElement("button");
+    runBtn.type = "button";
+    runBtn.className = "btn btn-primary btn-compact";
+    runBtn.id = "run-doctor-btn";
+    runBtn.disabled = doctorLoading;
+    runBtn.textContent = S.runDoctorBtn;
+    runBtn.addEventListener("click", runDoctor);
+    docHeader.append(docTitle, runBtn);
+    secDoc.appendChild(docHeader);
+
+    if (doctorLoading) {
+      const loadingP = document.createElement("p");
+      loadingP.className = "v04-note";
+      loadingP.textContent = S.runningDoctorMsg;
+      secDoc.appendChild(loadingP);
+    }
+
+    const ghApi = (doctorReport?.apis || []).find((a) => a.name === "github");
+    const quotaText =
+      ghApi && ghApi.rate_remaining !== null && ghApi.rate_limit !== null
+        ? `${ghApi.rate_remaining} / ${ghApi.rate_limit} req/h`
+        : S.githubQuotaUnknown;
+
+    const envTable = document.createElement("table");
+    envTable.className = "kv-table";
+    for (const [k, v, okTone] of [
+      [S.envDotenvLabel, env.dotenv_present ? S.envPresent : S.envMissing, env.dotenv_present],
+      [S.envTokenLabel, env.has_github_token ? S.secretConfigured : S.secretMissing, env.has_github_token],
+      [S.envMailtoLabel, env.has_ecosystems_mailto ? S.secretConfigured : S.secretMissing, env.has_ecosystems_mailto],
+      [S.githubQuotaLabel, quotaText, true],
+    ]) {
+      const tr = document.createElement("tr");
+      const tdK = document.createElement("td");
+      tdK.textContent = k;
+      const tdV = document.createElement("td");
+      tdV.textContent = v;
+      if (!okTone) tdV.style.color = "var(--warn-ochre)";
+      tr.append(tdK, tdV);
+      envTable.appendChild(tr);
+    }
+    secDoc.appendChild(envTable);
+
+    // Strictly render the 5,000/h hint ONLY when GITHUB_TOKEN is NOT configured
+    if (!env.has_github_token) {
+      const hintBox = document.createElement("div");
+      hintBox.className = "stack-notice";
+      hintBox.id = "github-token-hint";
+      hintBox.textContent = S.githubTokenHint;
+      secDoc.appendChild(hintBox);
+    }
+
+    if (doctorReport && Array.isArray(doctorReport.apis)) {
+      const apiTable = document.createElement("table");
+      apiTable.className = "kv-table";
+      apiTable.style.marginTop = "10px";
+      const apiLabels = {
+        github: S.apiGithub,
+        depsdev: S.apiDepsdev,
+        ecosystems: S.apiEcosystems,
+      };
+      for (const api of doctorReport.apis) {
+        const tr = document.createElement("tr");
+        const tdK = document.createElement("td");
+        tdK.textContent = apiLabels[api.name] || api.name;
+        const tdV = document.createElement("td");
+        const stLabel = api.ok ? S.apiOk : S.apiFail;
+        const codePart = api.status_code ? `HTTP ${api.status_code}` : api.error || "ERR";
+        tdV.textContent = `${stLabel} (${codePart}, ${api.latency_ms} ms)`;
+        if (!api.ok) tdV.style.color = "var(--risk-crimson)";
+        tr.append(tdK, tdV);
+        apiTable.appendChild(tr);
+      }
+      secDoc.appendChild(apiTable);
+    }
+    bodyEl.appendChild(secDoc);
+
+    /* Section 2: SQLite Cache (CG-02 compliant) */
+    const secCache = document.createElement("section");
+    secCache.className = "drawer-section";
+    const cacheTitle = document.createElement("h3");
+    cacheTitle.className = "drawer-sec-title";
+    cacheTitle.textContent = S.cacheSectionTitle;
+    secCache.appendChild(cacheTitle);
+
+    const cacheTable = document.createElement("table");
+    cacheTable.className = "kv-table";
+    const ttlHours = Math.round((Number(cache.ttl_seconds) || 86400) / 3600);
+    const modeStr = cache.exists
+      ? `${(cache.journal_mode || "wal").toUpperCase()} / TTL ${ttlHours} h`
+      : S.cacheNotCreated;
+
+    for (const [k, v, wrapPath] of [
+      [S.cachePathLabel, String(cache.path || ""), true],
+      [S.cacheSizeLabel, fmtBytes(cache.size_bytes), false],
+      [S.cacheModeLabel, modeStr, false],
+    ]) {
+      const tr = document.createElement("tr");
+      const tdK = document.createElement("td");
+      tdK.textContent = k;
+      const tdV = document.createElement("td");
+      tdV.textContent = v;
+      if (wrapPath) tdV.className = "breakable-path";
+      tr.append(tdK, tdV);
+      cacheTable.appendChild(tr);
+    }
+    secCache.appendChild(cacheTable);
+
+    const cacheBtns = document.createElement("div");
+    cacheBtns.className = "drawer-actions-row";
+
+    const purgeStatus = document.createElement("span");
+    purgeStatus.className = "inline-status";
+    purgeStatus.setAttribute("aria-live", "polite");
+
+    const purgeBtn = document.createElement("button");
+    purgeBtn.type = "button";
+    purgeBtn.className = "btn btn-compact";
+    purgeBtn.id = "purge-cache-btn";
+    purgeBtn.textContent = S.purgeBtn;
+    purgeBtn.addEventListener("click", async () => {
+      try {
+        const res = await ctx.apiFetch("/api/cache/purge", {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        if (doctorReport && doctorReport.cache) {
+          doctorReport.cache.size_bytes = res.size_bytes;
+        }
+        if (ctx.state.meta && ctx.state.meta.cache) {
+          ctx.state.meta.cache.size_bytes = res.size_bytes;
+        }
+        purgeStatus.textContent = `${S.purgedMsgPrefix} ${res.purged_entries}`;
+      } catch (err) {
+        ctx.setBanner(err.message, "error");
+      }
+    });
+
+    const clearDisabledBtn = document.createElement("button");
+    clearDisabledBtn.type = "button";
+    clearDisabledBtn.className = "btn btn-compact";
+    clearDisabledBtn.disabled = true;
+    clearDisabledBtn.title = S.clearAllNote;
+    clearDisabledBtn.textContent = S.clearAllDisabledBtn;
+
+    cacheBtns.append(purgeBtn, clearDisabledBtn, purgeStatus);
+    const cg02Note = document.createElement("p");
+    cg02Note.className = "v04-note";
+    cg02Note.style.marginTop = "6px";
+    cg02Note.textContent = S.clearAllNote;
+    secCache.append(cacheBtns, cg02Note);
+    bodyEl.appendChild(secCache);
+
+    /* Section 3: Default Filters */
+    const secDef = document.createElement("section");
+    secDef.className = "drawer-section";
+    const defTitle = document.createElement("h3");
+    defTitle.className = "drawer-sec-title";
+    defTitle.textContent = S.defaultsSectionTitle;
+    secDef.appendChild(defTitle);
+
+    const defGrid = document.createElement("div");
+    defGrid.className = "drawer-defaults-grid";
+
+    // Stack
+    const stGroup = document.createElement("div");
+    stGroup.className = "field-group";
+    const stLbl = document.createElement("label");
+    stLbl.className = "field-label";
+    stLbl.htmlFor = "def-stack-select";
+    stLbl.textContent = STRINGS.workbench.stackLabel;
+    const stSel = document.createElement("select");
+    stSel.id = "def-stack-select";
+    stSel.className = "select-input";
+    for (const st of stacks) {
+      const opt = document.createElement("option");
+      opt.value = st.id;
+      opt.textContent = st.label;
+      stSel.appendChild(opt);
+    }
+    stSel.value = defaults.stack ?? "python";
+    stGroup.append(stLbl, stSel);
+
+    // Min stars
+    const starsGroup = document.createElement("div");
+    starsGroup.className = "field-group";
+    const starsLbl = document.createElement("label");
+    starsLbl.className = "field-label";
+    starsLbl.htmlFor = "def-min-stars";
+    starsLbl.textContent = STRINGS.workbench.minStarsLabel;
+    const starsIn = document.createElement("input");
+    starsIn.type = "number";
+    starsIn.id = "def-min-stars";
+    starsIn.className = "text-input mono-input";
+    starsIn.min = "0";
+    starsIn.value = String(defaults.min_stars ?? 20);
+    starsGroup.append(starsLbl, starsIn);
+
+    // Max age
+    const ageGroup = document.createElement("div");
+    ageGroup.className = "field-group";
+    const ageLbl = document.createElement("label");
+    ageLbl.className = "field-label";
+    ageLbl.htmlFor = "def-max-age";
+    ageLbl.textContent = STRINGS.workbench.maxAgeLabel;
+    const ageIn = document.createElement("input");
+    ageIn.type = "number";
+    ageIn.id = "def-max-age";
+    ageIn.className = "text-input mono-input";
+    ageIn.min = "1";
+    ageIn.value = String(defaults.max_age_days ?? 540);
+    ageGroup.append(ageLbl, ageIn);
+
+    // Top K
+    const topGroup = document.createElement("div");
+    topGroup.className = "field-group";
+    const topLbl = document.createElement("label");
+    topLbl.className = "field-label";
+    topLbl.htmlFor = "def-top-k";
+    topLbl.textContent = STRINGS.workbench.topKLabel;
+    const topIn = document.createElement("input");
+    topIn.type = "number";
+    topIn.id = "def-top-k";
+    topIn.className = "text-input mono-input";
+    topIn.min = "1";
+    topIn.max = "5";
+    topIn.value = String(defaults.top_k ?? 3);
+    topGroup.append(topLbl, topIn);
+
+    defGrid.append(stGroup, starsGroup, ageGroup, topGroup);
+    secDef.appendChild(defGrid);
+
+    const defChecks = document.createElement("div");
+    defChecks.className = "checkbox-row";
+    const agplLbl = document.createElement("label");
+    agplLbl.className = "checkbox-label";
+    const agplIn = document.createElement("input");
+    agplIn.type = "checkbox";
+    agplIn.checked = Boolean(defaults.allow_agpl);
+    const agplTxt = document.createElement("span");
+    agplTxt.textContent = STRINGS.workbench.allowAgplLabel;
+    agplLbl.append(agplIn, agplTxt);
+
+    const docLbl = document.createElement("label");
+    docLbl.className = "checkbox-label";
+    const docIn = document.createElement("input");
+    docIn.type = "checkbox";
+    docIn.checked = Boolean(defaults.prefer_docker);
+    const docTxt = document.createElement("span");
+    docTxt.textContent = STRINGS.workbench.preferDockerLabel;
+    docLbl.append(docIn, docTxt);
+
+    defChecks.append(agplLbl, docLbl);
+    secDef.appendChild(defChecks);
+
+    const defActions = document.createElement("div");
+    defActions.className = "drawer-actions-row";
+    const defStatus = document.createElement("span");
+    defStatus.className = "inline-status";
+    defStatus.setAttribute("aria-live", "polite");
+
+    const saveDefBtn = document.createElement("button");
+    saveDefBtn.type = "button";
+    saveDefBtn.className = "btn btn-primary btn-compact";
+    saveDefBtn.textContent = S.saveDefaultsBtn;
+    saveDefBtn.addEventListener("click", async () => {
+      try {
+        const res = await ctx.apiFetch("/api/defaults", {
+          method: "PUT",
+          body: JSON.stringify({
+            stack: stSel.value,
+            min_stars: Math.max(0, Number(starsIn.value) || 0),
+            max_age_days: Math.max(1, Number(ageIn.value) || 540),
+            top_k: Math.min(5, Math.max(1, Number(topIn.value) || 3)),
+            allow_agpl: Boolean(agplIn.checked),
+            prefer_docker: Boolean(docIn.checked),
+          }),
+        });
+        if (ctx.state.meta) {
+          ctx.state.meta.defaults = res.defaults;
+        }
+        ctx.applyDefaultsToWorkbench(res.defaults);
+        defStatus.textContent = S.defaultsSavedMsg;
+      } catch (err) {
+        ctx.setBanner(err.message, "error");
+      }
+    });
+    defActions.append(saveDefBtn, defStatus);
+    secDef.appendChild(defActions);
+    bodyEl.appendChild(secDef);
+
+    /* Section 4: Core Gaps Registry (CG-01..CG-05) */
+    const secGaps = document.createElement("section");
+    secGaps.className = "drawer-section";
+    const gapsTitle = document.createElement("h3");
+    gapsTitle.className = "drawer-sec-title";
+    gapsTitle.textContent = S.gapsSectionTitle;
+    const gapsLead = document.createElement("p");
+    gapsLead.className = "v04-note";
+    gapsLead.style.marginBottom = "10px";
+    gapsLead.textContent = S.gapsLead;
+    secGaps.append(gapsTitle, gapsLead);
+
+    const gapsList = document.createElement("div");
+    gapsList.className = "gaps-list";
+    for (const gap of gaps) {
+      const item = document.createElement("div");
+      item.className = "gap-item";
+      const top = document.createElement("div");
+      top.className = "gap-item-top";
+      const code = document.createElement("span");
+      code.className = "cell-mono";
+      code.style.fontWeight = "600";
+      code.textContent = gap.id;
+      const title = document.createElement("strong");
+      title.textContent = gap.title;
+      const badge = document.createElement("span");
+      badge.className = "mode-pill";
+      badge.textContent = gap.status;
+      top.append(code, title, badge);
+
+      const summary = document.createElement("p");
+      summary.className = "v04-note";
+      summary.style.marginTop = "4px";
+      summary.textContent = gap.summary;
+
+      item.append(top, summary);
+      gapsList.appendChild(item);
+    }
+    secGaps.appendChild(gapsList);
+    bodyEl.appendChild(secGaps);
+  }
+
+  function open(triggerEl = null) {
+    lastTriggerEl = triggerEl || document.activeElement;
+    backdrop.hidden = false;
+    renderBody();
+    closeBtn.focus();
+    if (!doctorReport && !doctorLoading) {
+      runDoctor();
+    }
+  }
+
+  function close() {
+    if (backdrop.hidden) return;
+    backdrop.hidden = true;
+    if (lastTriggerEl && typeof lastTriggerEl.focus === "function") {
+      lastTriggerEl.focus();
+    }
+  }
+
+  closeBtn.addEventListener("click", close);
+  backdrop.addEventListener("click", (ev) => {
+    if (ev.target === backdrop) close();
+  });
+
+  return { open, close, isOpen: () => !backdrop.hidden };
+}

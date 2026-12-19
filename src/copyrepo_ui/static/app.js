@@ -14,6 +14,7 @@ import {
 import {
   createCommandPaletteController,
   createExportSheetController,
+  createSettingsDrawerController,
   renderCompareView,
   renderHistoryView,
   renderShortlistView,
@@ -75,6 +76,7 @@ const els = {
 
 let exportController = null;
 let paletteController = null;
+let settingsController = null;
 
 function setBanner(message, kind = "error") {
   if (!message) {
@@ -921,6 +923,32 @@ function loadSavedAuditIntoWorkbench(enrichedData) {
   renderAuditResults(enrichedData);
 }
 
+function applyDefaultsToWorkbench(defaults) {
+  if (!defaults) return;
+  if (defaults.stack !== undefined) {
+    const val = defaults.stack || "";
+    if (els.stackSelect.querySelector(`option[value="${val}"]`)) {
+      els.stackSelect.value = val;
+      updateStackNotice();
+    }
+  }
+  if (defaults.min_stars !== undefined) {
+    els.minStarsInput.value = String(defaults.min_stars);
+  }
+  if (defaults.max_age_days !== undefined) {
+    els.maxAgeInput.value = String(defaults.max_age_days);
+  }
+  if (defaults.top_k !== undefined) {
+    els.topKInput.value = String(defaults.top_k);
+  }
+  if (defaults.allow_agpl !== undefined) {
+    els.allowAgplInput.checked = Boolean(defaults.allow_agpl);
+  }
+  if (defaults.prefer_docker !== undefined) {
+    els.preferDockerInput.checked = Boolean(defaults.prefer_docker);
+  }
+}
+
 function buildViewContext() {
   return {
     state,
@@ -930,6 +958,7 @@ function buildViewContext() {
     switchView,
     toggleShortlistRepo,
     applyExampleToForm,
+    applyDefaultsToWorkbench,
     populateFormFromSummary,
     loadSavedAuditIntoWorkbench,
   };
@@ -938,7 +967,16 @@ function buildViewContext() {
 function switchView(viewName) {
   if (viewName === "export") {
     if (exportController) {
+      if (settingsController && settingsController.isOpen()) settingsController.close();
       exportController.open("prompt", els.topExportBtn);
+    }
+    return;
+  }
+
+  if (viewName === "settings") {
+    if (settingsController) {
+      if (exportController && exportController.isOpen()) exportController.close();
+      settingsController.open(els.topSettingsBtn);
     }
     return;
   }
@@ -979,25 +1017,7 @@ function switchView(viewName) {
   if (viewName === "shortlist") {
     els.viewHeading.textContent = STRINGS.shortlist.heading;
     renderShortlistView(els.viewSecondary, ctx);
-    return;
   }
-
-  // Settings (Step 5/5)
-  els.viewHeading.textContent = STRINGS.nav.settingsBtn;
-  els.viewSecondary.innerHTML = "";
-  const sheet = document.createElement("div");
-  sheet.className = "placeholder-sheet";
-  const h2 = document.createElement("h2");
-  h2.textContent = STRINGS.nav.settingsBtn;
-  const p = document.createElement("p");
-  p.textContent = STRINGS.placeholders.settingsPending;
-  const backBtn = document.createElement("button");
-  backBtn.type = "button";
-  backBtn.className = "btn btn-primary";
-  backBtn.textContent = STRINGS.placeholders.backToWorkbench;
-  backBtn.addEventListener("click", () => switchView("workbench"));
-  sheet.append(h2, p, backBtn);
-  els.viewSecondary.appendChild(sheet);
 }
 
 function renderAuditResultsIfPresent() {
@@ -1033,15 +1053,18 @@ async function initApp() {
   });
 
   exportController = createExportSheetController(buildViewContext());
+  settingsController = createSettingsDrawerController(buildViewContext());
   paletteController = createCommandPaletteController(buildViewContext(), exportController);
 
   els.topPaletteBtn.addEventListener("click", () =>
     paletteController.open(els.topPaletteBtn)
   );
   els.topExportBtn.addEventListener("click", () =>
-    exportController.open("prompt", els.topExportBtn)
+    switchView("export")
   );
-  els.topSettingsBtn.addEventListener("click", () => switchView("settings"));
+  els.topSettingsBtn.addEventListener("click", () =>
+    switchView("settings")
+  );
 
   document.addEventListener("keydown", (ev) => {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
@@ -1050,6 +1073,7 @@ async function initApp() {
         paletteController.close(true);
       } else {
         if (exportController.isOpen()) exportController.close();
+        if (settingsController.isOpen()) settingsController.close();
         paletteController.open(document.activeElement);
       }
       return;
@@ -1061,6 +1085,9 @@ async function initApp() {
       } else if (exportController && exportController.isOpen()) {
         ev.preventDefault();
         exportController.close();
+      } else if (settingsController && settingsController.isOpen()) {
+        ev.preventDefault();
+        settingsController.close();
       }
     }
   });

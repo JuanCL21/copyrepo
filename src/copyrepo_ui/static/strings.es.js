@@ -327,6 +327,48 @@ export const STRINGS = {
     cmdExamplePrefix: "Rellenar ejemplo:",
   },
 
+  settingsDrawer: {
+    title: "Ajustes y diagnóstico local",
+    subtitle: "Estado de fuentes externas, presencia de credenciales .env, caché SQLite y valores por defecto.",
+    closeBtn: "Cerrar",
+
+    doctorSectionTitle: "Salud de proveedores y credenciales (.env)",
+    runDoctorBtn: "Ejecutar diagnóstico",
+    runningDoctorMsg: "Verificando conectividad con GitHub, deps.dev y ecosyste.ms…",
+    envDotenvLabel: "Archivo .env en proyecto",
+    envPresent: "Detectado",
+    envMissing: "No encontrado",
+    envTokenLabel: "GITHUB_TOKEN",
+    envMailtoLabel: "ECOSYSTEMS_MAILTO",
+    secretConfigured: "Configurado (valor oculto)",
+    secretMissing: "No configurado",
+    githubQuotaLabel: "Cuota restante de GitHub Core",
+    githubQuotaUnknown: "Pendiente de diagnóstico",
+    githubTokenHint: "Configura GITHUB_TOKEN en .env para subir a 5,000/h",
+    apiGithub: "GitHub REST API",
+    apiDepsdev: "deps.dev (Scorecard y OSV)",
+    apiEcosystems: "ecosyste.ms (Registros)",
+    apiOk: "Operativo",
+    apiFail: "Sin respuesta",
+
+    cacheSectionTitle: "Caché local SQLite",
+    cachePathLabel: "Archivo de base de datos",
+    cacheSizeLabel: "Tamaño actual en disco",
+    cacheModeLabel: "Modo de diario / TTL",
+    cacheNotCreated: "Aún no inicializada",
+    purgeBtn: "Limpiar entradas expiradas",
+    purgedMsgPrefix: "Entradas expiradas eliminadas:",
+    clearAllDisabledBtn: "Vaciar caché completa (v0.4 — CG-02)",
+    clearAllNote: "En v1 la interfaz no ejecuta SQL directo sobre cache.db; solo invoca purge_expired() del núcleo.",
+
+    defaultsSectionTitle: "Filtros por defecto para nuevas auditorías",
+    saveDefaultsBtn: "Guardar filtros por defecto",
+    defaultsSavedMsg: "Filtros por defecto guardados",
+
+    gapsSectionTitle: "Registro de Core Gaps (v0.3 → v0.4)",
+    gapsLead: "Capacidades previstas en el roadmap del núcleo que la interfaz no reimplementa por su cuenta.",
+  },
+
   errors: {
     missingTargets: "Agrega al menos una capacidad con nombre y al menos una consulta.",
     tooManyQueries: "Cada capacidad admite entre 1 y 3 consultas separadas por coma.",
