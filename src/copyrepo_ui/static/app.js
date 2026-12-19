@@ -4,6 +4,7 @@
  */
 
 import { STRINGS, describeFlag } from "/strings.es.js";
+import { createAssayBarDOM } from "/assay.js";
 
 const state = {
   activeView: "workbench",
@@ -487,90 +488,6 @@ async function handleCancelAudit() {
   } catch (err) {
     setBanner(err.message, "error");
   }
-}
-
-function createAssayBarDOM(scoreObj) {
-  const wrap = document.createElement("div");
-  wrap.className = "assay-cell";
-
-  const rawSum =
-    scoreObj.maintenance + scoreObj.adoption + scoreObj.integration_fit + scoreObj.legal_security;
-  const penalty = Math.max(0, Number((rawSum - scoreObj.total).toFixed(1)));
-
-  const head = document.createElement("div");
-  head.className = "assay-headline";
-
-  const totalEl = document.createElement("span");
-  totalEl.className = "score-total";
-  totalEl.textContent = `${Number(scoreObj.total).toFixed(1)} / 100`;
-
-  const tupleEl = document.createElement("span");
-  tupleEl.className = "score-subtuple";
-  tupleEl.textContent = `${scoreObj.maintenance.toFixed(1)}/${scoreObj.adoption.toFixed(1)}/${scoreObj.integration_fit.toFixed(1)}/${scoreObj.legal_security.toFixed(1)}`;
-  head.append(totalEl, tupleEl);
-
-  const bar = document.createElement("div");
-  bar.className = "assay-bar-frame";
-  bar.setAttribute(
-    "aria-label",
-    `Puntaje ${Number(scoreObj.total).toFixed(1)} de 100: mantenimiento ${scoreObj.maintenance.toFixed(1)}, adopción ${scoreObj.adoption.toFixed(1)}, encaje ${scoreObj.integration_fit.toFixed(1)}, legal y seguridad ${scoreObj.legal_security.toFixed(1)}`
-  );
-
-  // Scale segments proportionally so final bar length reflects total (plus hatched deduction)
-  const scale = rawSum > 100 ? 100 / rawSum : 1;
-  const effectiveRatio = rawSum > 0 ? scoreObj.total / rawSum : 0;
-
-  const segments = [
-    ["assay-seg-maint", scoreObj.maintenance * scale * effectiveRatio, `Mantenimiento: ${scoreObj.maintenance.toFixed(1)} / 35`],
-    ["assay-seg-adopt", scoreObj.adoption * scale * effectiveRatio, `Adopción: ${scoreObj.adoption.toFixed(1)} / 30`],
-    ["assay-seg-fit", scoreObj.integration_fit * scale * effectiveRatio, `Encaje: ${scoreObj.integration_fit.toFixed(1)} / 20`],
-    ["assay-seg-legal", scoreObj.legal_security * scale * effectiveRatio, `Legal y seguridad: ${scoreObj.legal_security.toFixed(1)} / 15`],
-  ];
-  for (const [cls, widthPct, tip] of segments) {
-    if (widthPct > 0.1) {
-      const seg = document.createElement("span");
-      seg.className = `assay-seg ${cls}`;
-      seg.style.width = `${Math.min(100, widthPct).toFixed(2)}%`;
-      seg.tabIndex = 0;
-      seg.setAttribute("role", "img");
-      seg.setAttribute("aria-label", tip);
-      seg.dataset.tip = tip;
-      bar.appendChild(seg);
-    }
-  }
-
-  if (penalty > 0.2) {
-    const penSeg = document.createElement("span");
-    penSeg.className = "assay-seg-penalty";
-    penSeg.style.width = `${Math.min(100 - scoreObj.total, penalty).toFixed(2)}%`;
-    const penTip = `Deducción por riesgo: -${penalty.toFixed(1)} pts`;
-    penSeg.tabIndex = 0;
-    penSeg.setAttribute("role", "img");
-    penSeg.setAttribute("aria-label", penTip);
-    penSeg.dataset.tip = penTip;
-    bar.appendChild(penSeg);
-  }
-
-  const mobileStrip = document.createElement("div");
-  mobileStrip.className = "assay-mobile-breakdown";
-  for (const [lbl, val] of [
-    [STRINGS.assayShort.maint, scoreObj.maintenance.toFixed(1)],
-    [STRINGS.assayShort.adopt, scoreObj.adoption.toFixed(1)],
-    [STRINGS.assayShort.fit, scoreObj.integration_fit.toFixed(1)],
-    [STRINGS.assayShort.legal, scoreObj.legal_security.toFixed(1)],
-  ]) {
-    const item = document.createElement("span");
-    item.className = "assay-mobile-item";
-    const lblEl = document.createElement("span");
-    lblEl.textContent = lbl;
-    const valEl = document.createElement("strong");
-    valEl.textContent = val;
-    item.append(lblEl, valEl);
-    mobileStrip.appendChild(item);
-  }
-
-  wrap.append(head, bar, mobileStrip);
-  return wrap;
 }
 
 function buildBreakdownDOM(scored, serverFlagDetails) {

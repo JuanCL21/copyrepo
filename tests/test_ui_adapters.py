@@ -24,6 +24,7 @@ from copyrepo.models import (
     TargetAuditResult,
 )
 from copyrepo_ui.core_adapter import (
+    compute_assay_geometry,
     enrich_result_for_ui,
     inspect_cache_status,
     inspect_core_capabilities,
@@ -252,3 +253,68 @@ def test_enrich_exports_and_local_ofl_woff2_fonts_present() -> None:
     source_md = fonts_dir / "SOURCE.md"
     assert ofl.is_file() and "SIL OPEN FONT LICENSE" in ofl.read_text(encoding="utf-8").upper()
     assert source_md.is_file() and "github.com/IBM/plex/releases" in source_md.read_text(encoding="utf-8")
+
+
+def test_assay_bar_geometry_true_scale_and_deduction_overlay() -> None:
+    # 1. No deduction: each segment is 1:1 on 0..100, solid ends at final score (81.8)
+    clean = ScoreBreakdown(
+        maintenance=35.0,
+        adoption=20.6,
+        integration_fit=18.0,
+        legal_security=8.2,
+        total=81.8,
+    )
+    g_clean = compute_assay_geometry(clean)
+    assert g_clean["positives_sum"] == 81.8
+    assert g_clean["solid_width"] == 81.8
+    assert g_clean["penalty_width"] == 0.0
+    assert g_clean["solid_segments"] == {
+        "maint": 35.0,
+        "adopt": 20.6,
+        "fit": 18.0,
+        "legal": 8.2,
+    }
+    assert round(sum(g_clean["solid_segments"].values()), 2) == 81.8
+
+    # 2. STALE -15 deduction: positives = 49.2, final = 34.2
+    # Solid segments are un-compressed 1:1 up to 34.2; hatched penalty overlays 34.2 -> 49.2
+    stale = ScoreBreakdown(
+        maintenance=1.5,
+        adoption=17.7,
+        integration_fit=18.0,
+        legal_security=12.0,
+        total=34.2,
+    )
+    g_stale = compute_assay_geometry(stale)
+    assert g_stale["positives_sum"] == 49.2
+    assert g_stale["solid_width"] == 34.2
+    assert g_stale["solid_segments"] == {
+        "maint": 1.5,
+        "adopt": 17.7,
+        "fit": 15.0,
+        "legal": 0.0,
+    }
+    assert round(sum(g_stale["solid_segments"].values()), 2) == 34.2
+    assert g_stale["penalty_left"] == 34.2
+    assert g_stale["penalty_width"] == 15.0
+    assert round(g_stale["penalty_left"] + g_stale["penalty_width"], 2) == 49.2
+
+    # 3. Deduction greater than positives -> solid width 0, hatched covers 0 -> positives_sum
+    wiped = ScoreBreakdown(
+        maintenance=3.0,
+        adoption=5.0,
+        integration_fit=4.0,
+        legal_security=2.0,
+        total=0.0,
+    )
+    g_wiped = compute_assay_geometry(wiped)
+    assert g_wiped["positives_sum"] == 14.0
+    assert g_wiped["solid_width"] == 0.0
+    assert g_wiped["solid_segments"] == {
+        "maint": 0.0,
+        "adopt": 0.0,
+        "fit": 0.0,
+        "legal": 0.0,
+    }
+    assert g_wiped["penalty_left"] == 0.0
+    assert g_wiped["penalty_width"] == 14.0

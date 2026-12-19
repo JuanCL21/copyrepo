@@ -202,6 +202,68 @@ def render_exports(
     }
 
 
+def compute_assay_geometry(score: dict[str, float] | Any) -> dict[str, Any]:
+    """Compute 1:1 0-100 Assay Bar widths with risk deduction overlaid on the tail of positives.
+
+    - Each positive segment is positioned on the true 0..100 axis without compression.
+    - When a deduction reduces total below positives_sum, the solid segments stop strictly
+      at solid_width = max(0, min(total, positives_sum)), and the hatched penalty segment
+      spans from penalty_left = solid_width to positives_sum.
+    """
+    def _val(key: str) -> float:
+        raw = score.get(key, 0.0) if isinstance(score, dict) else getattr(score, key, 0.0)
+        return max(0.0, float(raw or 0.0))
+
+    maint = _val("maintenance")
+    adopt = _val("adoption")
+    fit = _val("integration_fit")
+    legal = _val("legal_security")
+    raw_total = (
+        score.get("total", 0.0) if isinstance(score, dict) else getattr(score, "total", 0.0)
+    )
+    final_total = max(0.0, min(100.0, float(raw_total or 0.0)))
+
+    positives_sum = min(100.0, round(maint + adopt + fit + legal, 2))
+    # Account for 1-decimal rounding of total vs 2-decimal sub-scores when no penalty exists
+    if positives_sum - final_total <= 0.15:
+        solid_width = positives_sum
+        penalty_width = 0.0
+    else:
+        solid_width = round(max(0.0, min(final_total, positives_sum)), 2)
+        penalty_width = round(max(0.0, positives_sum - solid_width), 2)
+
+    penalty_left = solid_width
+
+    raw_segments = {
+        "maint": round(maint, 2),
+        "adopt": round(adopt, 2),
+        "fit": round(fit, 2),
+        "legal": round(legal, 2),
+    }
+    solid_segments: dict[str, float] = {}
+    cursor = 0.0
+    for key, seg_val in (
+        ("maint", maint),
+        ("adopt", adopt),
+        ("fit", fit),
+        ("legal", legal),
+    ):
+        seg_start = cursor
+        seg_end = min(100.0, cursor + seg_val)
+        vis_w = max(0.0, min(seg_end, solid_width) - seg_start)
+        solid_segments[key] = round(vis_w, 2)
+        cursor = seg_end
+
+    return {
+        "raw_segments": raw_segments,
+        "solid_segments": solid_segments,
+        "positives_sum": positives_sum,
+        "solid_width": solid_width,
+        "penalty_left": penalty_left,
+        "penalty_width": penalty_width,
+    }
+
+
 def enrich_result_for_ui(
     result: AuditResult,
     settings: Settings | None = None,

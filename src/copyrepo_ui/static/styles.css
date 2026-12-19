@@ -808,6 +808,9 @@ button.btn-danger:focus-visible {
 }
 
 .assay-seg-penalty {
+  position: absolute;
+  top: 0;
+  bottom: 0;
   height: 100%;
   background: repeating-linear-gradient(
     -45deg,
@@ -817,6 +820,7 @@ button.btn-danger:focus-visible {
     var(--risk-crimson) 6px
   );
   border-left: 1px solid var(--risk-crimson);
+  border-right: 1px solid rgba(185, 28, 28, 0.55);
 }
 
 /* Results Ledger Sections */
