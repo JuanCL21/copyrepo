@@ -12,36 +12,11 @@ import httpx
 from copyrepo.cache import SQLiteCache, make_cache_key
 from copyrepo.config import Settings
 from copyrepo.models import RepoCandidate, RepoHygiene
+from copyrepo.stacks import STACK_TO_GH_LANGUAGE
 
 logger = logging.getLogger("copyrepo.providers.github")
 
-_STACK_TO_GH_LANGUAGE: dict[str, str] = {
-    "python": "Python",
-    "py": "Python",
-    "typescript": "TypeScript",
-    "ts": "TypeScript",
-    "javascript": "JavaScript",
-    "js": "JavaScript",
-    "node": "JavaScript",
-    "nodejs": "JavaScript",
-    "go": "Go",
-    "golang": "Go",
-    "rust": "Rust",
-    "java": "Java",
-    "kotlin": "Kotlin",
-    "ruby": "Ruby",
-    "php": "PHP",
-    "csharp": "C#",
-    "c#": "C#",
-    "dotnet": "C#",
-    "cpp": "C++",
-    "c++": "C++",
-    "c": "C",
-    "swift": "Swift",
-    "elixir": "Elixir",
-    "dart": "Dart",
-    "scala": "Scala",
-}
+_STACK_TO_GH_LANGUAGE: dict[str, str] = STACK_TO_GH_LANGUAGE
 
 _STACK_REDUNDANT_TOKENS: dict[str, set[str]] = {
     "python": {"python", "python3", "py"},
@@ -103,6 +78,9 @@ _CI_MARKERS = frozenset(
 )
 
 _CLI_MARKERS = frozenset({"cmd", "bin", "cli", "cli.py", "main.go"})
+_FIRMWARE_FILES = frozenset({"platformio.ini", "library.properties", "library.json"})
+_FIRMWARE_DIRS = frozenset({"boards", "firmware"})
+_LINK_LAST_RE = re.compile(r'<[^>]*[?&]page=(\d+)[^>]*>;\s*rel="last"', re.IGNORECASE)
 
 
 def _parse_dt(value: str | None) -> datetime | None:
@@ -130,6 +108,9 @@ def _parse_repo_item(item: dict[str, Any]) -> RepoCandidate | None:
     topics = item.get("topics")
     clean_topics = [str(t) for t in topics] if isinstance(topics, list) else []
 
+    raw_subs = item.get("subscribers_count")
+    subs_count = int(raw_subs) if isinstance(raw_subs, (int, float)) else None
+
     return RepoCandidate(
         full_name=str(full_name),
         html_url=str(html_url),
@@ -138,6 +119,7 @@ def _parse_repo_item(item: dict[str, Any]) -> RepoCandidate | None:
         stars=int(item.get("stargazers_count") or 0),
         forks=int(item.get("forks_count") or 0),
         open_issues=int(item.get("open_issues_count") or 0),
+        subscribers_count=subs_count,
         archived=bool(item.get("archived", False)),
         disabled=bool(item.get("disabled", False)),
         default_branch=str(item.get("default_branch") or "main"),
@@ -161,6 +143,13 @@ def _classify_root_files(names: list[str]) -> RepoHygiene:
         ),
         has_package_manifest=any(n in _PACKAGE_MANIFESTS for n in lowered),
         has_cli_markers=any(n in _CLI_MARKERS for n in lowered),
+        has_firmware_markers=any(
+            n in _FIRMWARE_FILES
+            or n in _FIRMWARE_DIRS
+            or n.endswith(".ino")
+            or n.endswith(".kicad_pro")
+            for n in lowered
+        ),
         root_files=lowered[:30],
     )
 
@@ -436,3 +425,111 @@ class GitHubProvider:
         if self._cache is not None:
             self._cache.set(cache_key, hygiene.model_dump(mode="json"))
         return hygiene, None
+
+    async def fetch_contributors_count(
+        self, full_name: str
+    ) -> tuple[int | None, str | None]:
+        """Cheaply estimate contributors count via per_page=1&anon=1 and Link header."""
+        slug = full_name.strip().strip("/")
+        cache_key = make_cache_key("gh_contrib", slug.lower())
+        if self._cache is not None:
+            cached = self._cache.get(cache_key)
+            if isinstance(cached, dict) and "count" in cached:
+                val = cached["count"]
+                return (int(val) if val is not None else None), None
+
+        url = f"{self._settings.github_api_base.rstrip('/')}/repos/{slug}/contributors"
+        try:
+            response = await self._client.get(
+                url,
+                params={"per_page": "1", "anon": "1"},
+                headers=self._headers(),
+                timeout=self._settings.http_timeout_seconds,
+            )
+        except httpx.TimeoutException:
+            return None, "github_contrib:timeout"
+        except httpx.HTTPError:
+            return None, "github_contrib:network_error"
+
+        if response.status_code == 204 or response.status_code == 404:
+            if self._cache is not None:
+                self._cache.set(cache_key, {"count": 0})
+            return 0, None
+        if response.status_code in (403, 429):
+            return None, f"github_contrib:rate_limited({response.status_code})"
+        if response.status_code >= 400:
+            return None, f"github_contrib:http_{response.status_code}"
+
+        count: int | None = None
+        link_header = response.headers.get("link", "")
+        m_last = _LINK_LAST_RE.search(link_header)
+        if m_last:
+            count = int(m_last.group(1))
+        else:
+            try:
+                payload = response.json()
+                if isinstance(payload, list):
+                    count = len(payload)
+            except ValueError:
+                return None, "github_contrib:invalid_json"
+
+        if count is not None and self._cache is not None:
+            self._cache.set(cache_key, {"count": count})
+        return count, None
+
+    async def fetch_latest_release(
+        self, full_name: str
+    ) -> tuple[tuple[datetime | None, bool], str | None]:
+        """Fetch latest GitHub release published_at timestamp and whether binary assets exist."""
+        slug = full_name.strip().strip("/")
+        cache_key = make_cache_key("gh_release", slug.lower())
+        if self._cache is not None:
+            cached = self._cache.get(cache_key)
+            if isinstance(cached, dict) and "has_assets" in cached:
+                return (
+                    _parse_dt(cached.get("published_at")),
+                    bool(cached.get("has_assets", False)),
+                ), None
+
+        url = f"{self._settings.github_api_base.rstrip('/')}/repos/{slug}/releases/latest"
+        try:
+            response = await self._client.get(
+                url,
+                headers=self._headers(),
+                timeout=self._settings.http_timeout_seconds,
+            )
+        except httpx.TimeoutException:
+            return (None, False), "github_release:timeout"
+        except httpx.HTTPError:
+            return (None, False), "github_release:network_error"
+
+        if response.status_code == 404:
+            if self._cache is not None:
+                self._cache.set(cache_key, {"published_at": None, "has_assets": False})
+            return (None, False), None
+        if response.status_code in (403, 429):
+            return (None, False), f"github_release:rate_limited({response.status_code})"
+        if response.status_code >= 400:
+            return (None, False), f"github_release:http_{response.status_code}"
+
+        try:
+            payload = response.json()
+        except ValueError:
+            return (None, False), "github_release:invalid_json"
+
+        if not isinstance(payload, dict):
+            return (None, False), None
+        pub_raw = payload.get("published_at") or payload.get("created_at")
+        pub_dt = _parse_dt(str(pub_raw)) if pub_raw else None
+        assets = payload.get("assets")
+        has_assets = isinstance(assets, list) and len(assets) > 0
+
+        if self._cache is not None:
+            self._cache.set(
+                cache_key,
+                {
+                    "published_at": pub_dt.isoformat() if pub_dt else None,
+                    "has_assets": has_assets,
+                },
+            )
+        return (pub_dt, has_assets), None

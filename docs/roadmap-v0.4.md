@@ -59,3 +59,18 @@ Uso: `aikit run --target C:\dev\activos\copyrepo --idea-file docs/roadmap-v0.4.m
 
 - Ideas a tomar de `repo-trust` (federar Scorecard/deps.dev/OSV, detección de estrellas falsas): https://docs.rs/crate/repo-trust/latest
 - Scorecard REST API: https://api.scorecard.dev
+
+## Estado de implementación (rama `core-v0.4`)
+
+- **Implementado (`must`):**
+  1. Tabla única de stacks en `src/copyrepo/stacks.py` compartida por `providers/github.py` y `scoring.py` (+ test de no divergencia).
+  2. Señales de confianza solo para el top final (`top_k`): `contributors_count` vía header `Link`, `subscribers_count`, flag `STAR-ANOMALY` y reparto de adopción sin paquete `30/30/25/15`.
+  3. Perfiles `library|app|hardware` en `AuditRequest`, CLI (`--profile`) y MCP (`profile`), con modo `Firmware` (base 11/20, `min_stars` 10 por defecto en `hardware`) y boost de releases con binarios + Docker en `app`.
+  4. Fallback directo a `https://api.scorecard.dev/projects/github.com/{o}/{r}` (cacheado) cuando `deps.dev` no tiene puntaje.
+  5. `latest_release_at` y detección de `assets` desde `GET /repos/{o}/{r}/releases/latest` (cacheado) cuando falta release en `ecosyste.ms` o `profile == "app"`.
+  6. `_TOS_RISK_RE` ampliado con evasión de detección / anti-cheat + guardia en `evals/benchmark.py`.
+- **Pendiente (`should`, diferido a v0.5):**
+  - Menciones externas en Hacker News (`--signals hn`, cache 7 días).
+  - Descubrimiento extra vía `awesome.ecosyste.ms`.
+  - Ratio cerrados/abiertos de issues de los últimos 90 días.
+  - Columna corta adicional en la tabla compacta para `contributors`.

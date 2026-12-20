@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import httpx
+import respx
+
 from copyrepo.models import (
     AuditRequest,
     CapabilityTarget,
@@ -267,3 +270,122 @@ def test_multiplatform_repo_not_flagged_off_domain_regression() -> None:
     )
     assert "OFF-DOMAIN" in scored_tg.flags
     assert round(scored_neutral.score.total - scored_tg.score.total, 1) == 25.0
+
+
+def test_stack_tables_shared_and_no_divergence() -> None:
+    from copyrepo.providers.github import _STACK_TO_GH_LANGUAGE
+    from copyrepo.scoring import _STACK_ALIASES
+
+    assert set(_STACK_TO_GH_LANGUAGE.keys()) == set(_STACK_ALIASES.keys())
+    for key, gh_lang in _STACK_TO_GH_LANGUAGE.items():
+        assert gh_lang.lower() in _STACK_ALIASES[key]
+    for required in ("c", "cpp", "c++", "swift", "elixir", "dart", "scala"):
+        assert required in _STACK_TO_GH_LANGUAGE
+        assert required in _STACK_ALIASES
+
+
+def test_star_anomaly_and_non_package_adoption_weights() -> None:
+    req = _make_request()
+    # High stars with only 2 contributors -> STAR-ANOMALY
+    inflated = _make_repo(
+        full_name="org/hyped-lib",
+        stars=5000,
+        forks=50,  # ratio 0.01 < 0.02
+        contributors_count=2,
+        subscribers_count=10,
+        pushed_at=NOW - timedelta(days=5),
+    )
+    scored_bad = score_candidate("t", inflated, SecurityMetrics(), PackageMetrics(), req, now=NOW)
+    assert "STAR-ANOMALY" in scored_bad.flags
+
+    healthy = _make_repo(
+        full_name="org/healthy-lib",
+        stars=5000,
+        forks=900,
+        contributors_count=60,
+        subscribers_count=150,
+        pushed_at=NOW - timedelta(days=5),
+    )
+    scored_good = score_candidate("t", healthy, SecurityMetrics(), PackageMetrics(), req, now=NOW)
+    assert "STAR-ANOMALY" not in scored_good.flags
+    assert scored_good.score.adoption > scored_bad.score.adoption
+
+
+def test_hardware_and_app_profiles_and_tos_evasion() -> None:
+    hw_req = _make_request(stack="cpp", profile="hardware", min_stars=10)
+    fw_repo = _make_repo(
+        full_name="acme/rp2040-hid-mouse",
+        language="C++",
+        stars=40,
+        forks=8,
+        topics=["rp2040", "usb-hid"],
+        hygiene=RepoHygiene(has_firmware_markers=True, has_ci=True),
+        pushed_at=NOW - timedelta(days=10),
+    )
+    scored_fw = score_candidate("hid", fw_repo, SecurityMetrics(), PackageMetrics(), hw_req, now=NOW)
+    assert scored_fw.integration_mode == "Firmware"
+    assert scored_fw.score.integration_fit >= 16.0  # Firmware base 11 + cpp stack match 5
+
+    app_req = _make_request(profile="app")
+    app_no_assets = _make_repo(full_name="acme/tool-a", has_release_assets=False, pushed_at=NOW - timedelta(days=5))
+    app_with_assets = _make_repo(
+        full_name="acme/tool-b",
+        has_release_assets=True,
+        hygiene=RepoHygiene(has_dockerfile=True),
+        pushed_at=NOW - timedelta(days=5),
+    )
+    s_no = score_candidate("app", app_no_assets, SecurityMetrics(), PackageMetrics(), app_req, now=NOW)
+    s_yes = score_candidate("app", app_with_assets, SecurityMetrics(), PackageMetrics(), app_req, now=NOW)
+    assert s_yes.score.integration_fit > s_no.score.integration_fit
+
+    # Detection evasion / anti-cheat TOS-RISK
+    evade_repo = _make_repo(
+        full_name="demo/aim-helper",
+        description="Undetected anti-cheat bypass that humanize input to avoid detection",
+        pushed_at=NOW - timedelta(days=5),
+    )
+    s_ev = score_candidate("mouse", evade_repo, SecurityMetrics(), PackageMetrics(), _make_request(), now=NOW)
+    assert "TOS-RISK" in s_ev.flags
+
+
+@respx.mock
+async def test_scorecard_direct_fallback_contributors_and_releases() -> None:
+    from copyrepo.config import Settings
+    from copyrepo.providers.depsdev import DepsDevProvider
+    from copyrepo.providers.github import GitHubProvider
+
+    respx.get("https://api.deps.dev/v3/projects/github.com%2Facme%2Ffw").mock(
+        return_value=httpx.Response(404)
+    )
+    respx.get("https://api.scorecard.dev/projects/github.com/acme/fw").mock(
+        return_value=httpx.Response(200, json={"score": 7.4})
+    )
+    respx.get("https://api.github.com/repos/acme/fw/contributors").mock(
+        return_value=httpx.Response(
+            200,
+            json=[{"login": "a"}],
+            headers={
+                "Link": '<https://api.github.com/repos/acme/fw/contributors?per_page=1&anon=1&page=42>; rel="last"'
+            },
+        )
+    )
+    respx.get("https://api.github.com/repos/acme/fw/releases/latest").mock(
+        return_value=httpx.Response(
+            200,
+            json={"published_at": "2026-11-01T00:00:00Z", "assets": [{"name": "fw.bin"}]},
+        )
+    )
+
+    cfg = Settings()
+    async with httpx.AsyncClient() as client:
+        dd = DepsDevProvider(client, cfg)
+        sec, warn = await dd.fetch_security_metrics("acme/fw")
+        assert warn is None
+        assert sec.scorecard_score == 7.4
+
+        gh = GitHubProvider(client, cfg)
+        contribs, w_c = await gh.fetch_contributors_count("acme/fw")
+        assert w_c is None and contribs == 42
+
+        (rel_dt, has_assets), w_r = await gh.fetch_latest_release("acme/fw")
+        assert w_r is None and rel_dt is not None and has_assets is True

@@ -105,6 +105,18 @@ async def test_multi_target_pipeline_and_caching(tmp_path: Path) -> None:
     respx.get(url__startswith="https://api.deps.dev/v3/systems/").mock(
         return_value=httpx.Response(404)
     )
+    respx.get(url__regex=r"^https://api\.github\.com/repos/.+/contributors(\?.*)?$").mock(
+        return_value=httpx.Response(200, json=[{"login": "a"}, {"login": "b"}, {"login": "c"}])
+    )
+    respx.get(url__regex=r"^https://api\.github\.com/repos/[^/]+/[^/]+$").mock(
+        return_value=httpx.Response(200, json={"full_name": "py-pdf/pypdf", "html_url": "https://github.com/py-pdf/pypdf", "subscribers_count": 100})
+    )
+    respx.get(url__regex=r"^https://api\.github\.com/repos/.+/releases/latest$").mock(
+        return_value=httpx.Response(404)
+    )
+    respx.get(url__startswith="https://api.scorecard.dev/projects/").mock(
+        return_value=httpx.Response(404)
+    )
 
     request = AuditRequest(
         targets=[
@@ -158,6 +170,15 @@ async def test_graceful_degradation_on_provider_outages(tmp_path: Path) -> None:
     )
     respx.get(url__startswith="https://api.deps.dev/v3/projects/").mock(
         side_effect=httpx.ReadTimeout("timeout")
+    )
+    respx.get(url__regex=r"^https://api\.github\.com/repos/.+/contributors(\?.*)?$").mock(
+        return_value=httpx.Response(200, json=[{"login": "a"}])
+    )
+    respx.get(url__regex=r"^https://api\.github\.com/repos/[^/]+/[^/]+$").mock(
+        return_value=httpx.Response(200, json={"full_name": "org/agpl-pdf", "html_url": "https://github.com/org/agpl-pdf", "subscribers_count": 20})
+    )
+    respx.get(url__regex=r"^https://api\.github\.com/repos/.+/releases/latest$").mock(
+        return_value=httpx.Response(404)
     )
 
     request = AuditRequest(
@@ -363,6 +384,18 @@ async def test_pipeline_dual_discovery_hydration_and_recency_prerank(
     respx.get(url__startswith="https://api.deps.dev/v3/").mock(
         return_value=httpx.Response(404)
     )
+    respx.get(url__regex=r"^https://api\.github\.com/repos/.+/contributors(\?.*)?$").mock(
+        return_value=httpx.Response(200, json=[{"login": "a"}, {"login": "b"}, {"login": "c"}])
+    )
+    respx.get("https://api.github.com/repos/noisy/telegram-voice-bot").mock(
+        return_value=httpx.Response(200, json=_gh_item("noisy/telegram-voice-bot", 5000, "MIT"))
+    )
+    respx.get(url__regex=r"^https://api\.github\.com/repos/.+/releases/latest$").mock(
+        return_value=httpx.Response(404)
+    )
+    respx.get(url__startswith="https://api.scorecard.dev/projects/").mock(
+        return_value=httpx.Response(404)
+    )
 
     request = AuditRequest(
         targets=[
@@ -414,6 +447,18 @@ async def test_pipeline_single_stale_fallback_when_fresh_empty(tmp_path: Path) -
         return_value=httpx.Response(404)
     )
     respx.get(url__startswith="https://api.deps.dev/v3/").mock(
+        return_value=httpx.Response(404)
+    )
+    respx.get(url__regex=r"^https://api\.github\.com/repos/.+/contributors(\?.*)?$").mock(
+        return_value=httpx.Response(200, json=[{"login": "a"}])
+    )
+    respx.get(url__regex=r"^https://api\.github\.com/repos/[^/]+/[^/]+$").mock(
+        return_value=httpx.Response(200, json=_gh_item("legacy/old-tool", 600, "MIT"))
+    )
+    respx.get(url__regex=r"^https://api\.github\.com/repos/.+/releases/latest$").mock(
+        return_value=httpx.Response(404)
+    )
+    respx.get(url__startswith="https://api.scorecard.dev/projects/").mock(
         return_value=httpx.Response(404)
     )
 

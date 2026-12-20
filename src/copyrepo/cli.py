@@ -329,6 +329,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Target language or stack (e.g., python, typescript, go, rust).",
     )
     audit_p.add_argument(
+        "--profile",
+        choices=("library", "app", "hardware"),
+        default="library",
+        help="Domain scoring profile (default: library).",
+    )
+    audit_p.add_argument(
         "--allow-agpl",
         action="store_true",
         help="Do not penalize AGPL-licensed repositories.",
@@ -347,8 +353,8 @@ def build_parser() -> argparse.ArgumentParser:
     audit_p.add_argument(
         "--min-stars",
         type=int,
-        default=20,
-        help="Minimum GitHub stars filter (default: 20).",
+        default=None,
+        help="Minimum GitHub stars filter (default: 10 for hardware, 20 otherwise).",
     )
     audit_p.add_argument(
         "--max-age-days",
@@ -467,13 +473,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     # audit subcommand
     try:
         targets = [parse_target_spec(spec) for spec in args.target]
+        effective_min_stars = (
+            args.min_stars
+            if args.min_stars is not None
+            else (10 if args.profile == "hardware" else 20)
+        )
         request = AuditRequest(
             targets=targets,
             stack=args.stack,
+            profile=args.profile,
             allow_agpl=args.allow_agpl,
             prefer_docker=args.prefer_docker,
             top_k=args.top_k,
-            min_stars=args.min_stars,
+            min_stars=effective_min_stars,
             max_age_days=args.max_age_days,
             include_archived=args.include_archived,
             use_cache=not args.no_cache,

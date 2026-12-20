@@ -16,6 +16,7 @@ _COMPACT_FLAG_PRIORITY: tuple[str, ...] = (
     "TOS-RISK",
     "OFF-DOMAIN",
     "STALE",
+    "STAR-ANOMALY",
     "NO-LIC",
     "AGPL",
     "UNOFFICIAL",
@@ -88,6 +89,7 @@ def _fmt_mode(mode: str) -> str:
         "Package": "Pkg",
         "Docker": "Docker",
         "CLI": "CLI",
+        "Firmware": "FW",
         "Source-Only": "Src",
     }.get(mode, mode[:6])
 

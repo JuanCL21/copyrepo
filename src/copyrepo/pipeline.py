@@ -326,14 +326,17 @@ async def run_audit(
                 enriched_map[repo_key] = (hygiene, pkg, sec)
                 all_warnings.extend(warns)
 
-            # Phase 3: Score, rank, and assemble consolidated result.
-            target_results: list[TargetAuditResult] = []
+            # Phase 3: Score, select preliminary top_k finalists, enrich ONLY finalists
+            # with extra trust signals (contributors, subscribers, latest release), then re-score.
+            prelim_by_target: dict[str, list[RepoCandidate]] = {}
+            finalists_to_enrich: dict[str, RepoCandidate] = {}
+
             for target in request.targets:
-                scored_list = []
+                prelim_scored = []
                 for repo in per_target_candidates[target.name]:
                     hygiene, pkg, sec = enriched_map[repo.full_name.lower()]
                     enriched_repo = repo.model_copy(update={"hygiene": hygiene})
-                    scored_list.append(
+                    prelim_scored.append(
                         score_candidate(
                             target_name=target.name,
                             repo=enriched_repo,
@@ -344,8 +347,88 @@ async def run_audit(
                             queries=target.queries,
                         )
                     )
+                prelim_top = rank_candidates(prelim_scored, top_k=request.top_k)
+                prelim_by_target[target.name] = [item.repo for item in prelim_top]
+                for item in prelim_top:
+                    rkey = item.repo.full_name.lower()
+                    finalists_to_enrich[rkey] = item.repo
 
-                top_repos = rank_candidates(scored_list, top_k=request.top_k)
+            async def _enrich_finalist(
+                repo: RepoCandidate,
+            ) -> tuple[str, int | None, int | None, datetime | None, bool, list[str]]:
+                local_w: list[str] = []
+                rkey = repo.full_name.lower()
+                _, pkg, _ = enriched_map[rkey]
+
+                async def _get_contrib() -> tuple[int | None, str | None]:
+                    async with semaphore:
+                        return await gh.fetch_contributors_count(repo.full_name)
+
+                async def _get_subs() -> tuple[int | None, str | None]:
+                    if repo.subscribers_count is not None:
+                        return repo.subscribers_count, None
+                    async with semaphore:
+                        full_repo, w_repo = await gh.get_repo(repo.full_name)
+                    return (full_repo.subscribers_count if full_repo else None), w_repo
+
+                async def _get_rel() -> tuple[tuple[datetime | None, bool], str | None]:
+                    if pkg.latest_release_at is not None and request.profile != "app":
+                        return (pkg.latest_release_at, False), None
+                    async with semaphore:
+                        return await gh.fetch_latest_release(repo.full_name)
+
+                (contribs, wc), (subs, ws), ((rel_dt, has_assets), wr) = await asyncio.gather(
+                    _get_contrib(), _get_subs(), _get_rel()
+                )
+                for w in (wc, ws, wr):
+                    if w:
+                        local_w.append(w)
+                return rkey, contribs, subs, rel_dt, has_assets, local_w
+
+            finalist_extras: dict[str, tuple[int | None, int | None, datetime | None, bool]] = {}
+            if finalists_to_enrich:
+                extra_results = await asyncio.gather(
+                    *(_enrich_finalist(r) for r in finalists_to_enrich.values())
+                )
+                for rkey, contribs, subs, rel_dt, has_assets, fw in extra_results:
+                    finalist_extras[rkey] = (contribs, subs, rel_dt, has_assets)
+                    all_warnings.extend(fw)
+
+            target_results: list[TargetAuditResult] = []
+            for target in request.targets:
+                final_scored = []
+                for repo in prelim_by_target[target.name]:
+                    rkey = repo.full_name.lower()
+                    hygiene, pkg, sec = enriched_map[rkey]
+                    contribs, subs, rel_dt, has_assets = finalist_extras.get(
+                        rkey, (None, repo.subscribers_count, None, False)
+                    )
+                    updated_repo = repo.model_copy(
+                        update={
+                            "hygiene": hygiene,
+                            "contributors_count": contribs,
+                            "subscribers_count": subs,
+                            "has_release_assets": has_assets,
+                        }
+                    )
+                    updated_pkg = (
+                        pkg.model_copy(update={"latest_release_at": rel_dt})
+                        if (pkg.latest_release_at is None and rel_dt is not None)
+                        else pkg
+                    )
+                    final_scored.append(
+                        score_candidate(
+                            target_name=target.name,
+                            repo=updated_repo,
+                            security=sec,
+                            package=updated_pkg,
+                            request=request,
+                            now=ref_now,
+                            queries=target.queries,
+                        )
+                    )
+
+                top_repos = rank_candidates(final_scored, top_k=request.top_k)
                 target_results.append(
                     TargetAuditResult(
                         target_name=target.name,

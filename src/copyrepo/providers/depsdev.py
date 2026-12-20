@@ -130,6 +130,11 @@ class DepsDevProvider:
                 warning = pkg_warn
                 cacheable = False
 
+        if scorecard_score is None:
+            direct_score = await self._fetch_scorecard_direct(full_name)
+            if direct_score is not None:
+                scorecard_score = direct_score
+
         metrics = SecurityMetrics(
             scorecard_score=scorecard_score,
             osv_critical_count=osv_critical,
@@ -142,6 +147,43 @@ class DepsDevProvider:
             self._cache.set(cache_key, metrics.model_dump(mode="json"))
 
         return metrics, warning
+
+    async def _fetch_scorecard_direct(self, full_name: str) -> float | None:
+        """Fallback to api.scorecard.dev when deps.dev has no Scorecard score."""
+        cache_key = make_cache_key("scorecard_direct", full_name.lower())
+        if self._cache is not None:
+            cached = self._cache.get(cache_key)
+            if isinstance(cached, dict) and "score" in cached:
+                val = cached["score"]
+                return float(val) if isinstance(val, (int, float)) else None
+
+        url = f"https://api.scorecard.dev/projects/github.com/{full_name.strip().strip('/')}"
+        try:
+            resp = await self._client.get(
+                url,
+                headers=self._headers(),
+                timeout=self._settings.http_timeout_seconds,
+            )
+        except httpx.HTTPError:
+            return None
+
+        if resp.status_code == 404:
+            if self._cache is not None:
+                self._cache.set(cache_key, {"score": None})
+            return None
+        if resp.status_code >= 400:
+            return None
+
+        try:
+            data = resp.json()
+        except ValueError:
+            return None
+
+        raw = data.get("score") if isinstance(data, dict) else None
+        score = max(0.0, min(10.0, float(raw))) if isinstance(raw, (int, float)) else None
+        if self._cache is not None:
+            self._cache.set(cache_key, {"score": score})
+        return score
 
     async def _fetch_package_version_signals(
         self,

@@ -454,8 +454,30 @@ async def run_benchmark(*, offline: bool = False) -> dict[str, Any]:
     return compute_scorecard(GOLDEN_SUITE, results_by_name, now_utc)
 
 
+def _check_tos_risk_evasion_guard(now_utc: datetime) -> bool:
+    """Verify detection-evasion / anti-cheat repos receive TOS-RISK flag."""
+    from copyrepo.models import PackageMetrics, RepoCandidate, SecurityMetrics
+    from copyrepo.scoring import score_candidate
+
+    req = AuditRequest(
+        targets=[CapabilityTarget(name="input_auto", queries=["mouse automation"])],
+        stack="python",
+    )
+    repo = RepoCandidate(
+        full_name="demo/undetected-macro",
+        html_url="https://github.com/demo/undetected-macro",
+        description="Undetected anti-cheat bypass that humanize input to avoid detection",
+        language="Python",
+        stars=500,
+        forks=50,
+        pushed_at=now_utc - timedelta(days=5),
+    )
+    scored = score_candidate("input_auto", repo, SecurityMetrics(), PackageMetrics(), req, now=now_utc)
+    return "TOS-RISK" in scored.flags
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="CopyRepo v0.3 Effectiveness Benchmark")
+    parser = argparse.ArgumentParser(description="CopyRepo v0.4 Effectiveness Benchmark")
     parser.add_argument(
         "--offline",
         action="store_true",
@@ -469,16 +491,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     scorecard = asyncio.run(run_benchmark(offline=args.offline))
+    tos_ok = _check_tos_risk_evasion_guard(datetime.now(timezone.utc))
+    scorecard["tos_risk_evasion_guard"] = tos_ok
     if args.json:
         sys.stdout.write(json.dumps(scorecard, indent=2) + "\n")
-        return 0
+        return 0 if tos_ok else 1
 
     mode_label = "OFFLINE" if args.offline else "LIVE"
     lines = [
-        f"CopyRepo v0.3 Benchmark ({mode_label})",
+        f"CopyRepo v0.4 Benchmark ({mode_label})",
         f"- Hit@3: {scorecard['hit_at_3_pct']:.1f}% ({scorecard['hits']}/{scorecard['total_targets']})",
         f"- Freshness Rate (<=365d): {scorecard['freshness_pct']:.1f}%",
         f"- Noise / Zombie Rate: {scorecard['noise_zombie_pct']:.1f}% (target: < 5.0%)",
+        f"- TOS-RISK Evasion Guard: {'PASS' if tos_ok else 'FAIL'}",
         "",
         "|Target|Hit@3|Top-3|",
         "|---|---|---|",
@@ -489,7 +514,7 @@ def main(argv: list[str] | None = None) -> int:
         lines.append(f"|{row['target']}|{mark}|{slugs}|")
 
     sys.stdout.write("\n".join(lines) + "\n")
-    return 0
+    return 0 if tos_ok else 1
 
 
 if __name__ == "__main__":
