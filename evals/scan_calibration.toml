@@ -1,0 +1,26 @@
+# Resultados esperados para calibracion del escaner estatico (evals/scan_calibration.toml).
+# Ningun repositorio debe salir "Peligroso".
+
+[[targets]]
+id = "flask"
+url = "https://github.com/pallets/flask"
+max_score = 19
+forbidden_verdicts = ["Peligroso"]
+
+[[targets]]
+id = "requests"
+url = "https://github.com/psf/requests"
+max_score = 19
+forbidden_verdicts = ["Peligroso"]
+
+[[targets]]
+id = "uv"
+url = "https://github.com/astral-sh/uv"
+max_score = 39
+forbidden_verdicts = ["Peligroso"]
+
+[[targets]]
+id = "jarvis-mark-lvii"
+url = "https://github.com/JuanCL21/jarvis-mark-lvii/tree/582ba4e"
+max_score = 39
+forbidden_verdicts = ["Peligroso"]
