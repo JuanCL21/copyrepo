@@ -9,6 +9,11 @@ from fastmcp import FastMCP
 from copyrepo.config import Settings, configure_stderr_logging
 from copyrepo.models import AuditRequest, CapabilityTarget
 from copyrepo.pipeline import run_audit
+from copyrepo.security import (
+    FetchSecurityError,
+    format_scan_compact,
+    scan_repository_async,
+)
 
 _settings = Settings.from_env()
 configure_stderr_logging(_settings.log_level)
@@ -47,6 +52,30 @@ async def audit_capabilities(
     )
     result = await run_audit(request, settings=settings)
     return result.markdown
+
+
+@mcp.tool()
+async def scan_repository(
+    url: str,
+    run_defender: bool = False,
+    run_guarddog: bool = False,
+) -> str:
+    """Statically scan a GitHub repo or skill URL for malware/suspicious indicators (zero execution).
+
+    Returns a compact summary strictly capped at <= 1,800 chars.
+    """
+    settings = Settings.from_env()
+    configure_stderr_logging(settings.log_level)
+    try:
+        report = await scan_repository_async(
+            url,
+            settings=settings,
+            use_defender=run_defender,
+            use_guarddog=run_guarddog,
+        )
+    except FetchSecurityError as exc:
+        return f"Scan error: {exc}"
+    return format_scan_compact(report, max_chars=settings.max_output_chars)
 
 
 def main() -> None:

@@ -27,6 +27,13 @@ from copyrepo.formatter import (
 )
 from copyrepo.models import AuditRequest, CapabilityTarget
 from copyrepo.pipeline import run_audit
+from copyrepo.security import (
+    FetchSecurityError,
+    format_scan_compact,
+    format_scan_human,
+    format_scan_json,
+    scan_repository_async,
+)
 
 CLIENTS = ("antigravity", "claude-code", "claude-desktop", "codex", "generic", "all")
 
@@ -393,6 +400,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="Verify uv path, .env/tokens, SQLite cache, and upstream API reachability.",
     )
 
+    # scan subcommand
+    scan_p = sub.add_parser(
+        "scan",
+        help="Statically scan a GitHub repository or skill for suspicious/malware indicators (zero execution).",
+    )
+    scan_p.add_argument(
+        "url",
+        help="GitHub repo/path URL, owner/repo shorthand, or skills.sh URL.",
+    )
+    scan_p.add_argument(
+        "--format",
+        choices=("human", "json", "compact"),
+        default="human",
+        help="Output format (default: human).",
+    )
+    scan_p.add_argument(
+        "--defender",
+        action="store_true",
+        help="Run Microsoft Defender on the quarantine folder (Windows only, opt-in).",
+    )
+    scan_p.add_argument(
+        "--guarddog",
+        action="store_true",
+        help="Run GuardDog via Docker on the quarantine folder (opt-in).",
+    )
+
     return parser
 
 
@@ -408,6 +441,28 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "doctor":
         return asyncio.run(_run_doctor(settings))
+
+    if args.command == "scan":
+        try:
+            report = asyncio.run(
+                scan_repository_async(
+                    args.url,
+                    settings=settings,
+                    use_defender=args.defender,
+                    use_guarddog=args.guarddog,
+                )
+            )
+        except FetchSecurityError as exc:
+            sys.stderr.write(f"Error: {exc}\n")
+            return 2
+        if args.format == "json":
+            output = format_scan_json(report)
+        elif args.format == "compact":
+            output = format_scan_compact(report, max_chars=settings.max_output_chars)
+        else:
+            output = format_scan_human(report)
+        sys.stdout.write(output + "\n")
+        return 0
 
     # audit subcommand
     try:
