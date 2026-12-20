@@ -16,8 +16,9 @@ from typing import Any
 from copyrepo.config import Settings
 from copyrepo.models import AuditRequest, AuditResult
 from copyrepo.pipeline import run_audit
+from copyrepo.security import ScanReport, scan_repository_async
 
-from copyrepo_ui.core_adapter import enrich_result_for_ui
+from copyrepo_ui.core_adapter import enrich_result_for_ui, enrich_scan_for_ui
 from copyrepo_ui.credentials import (
     KeyringBackend,
     build_effective_settings,
@@ -27,6 +28,7 @@ from copyrepo_ui.messages import MESSAGES
 from copyrepo_ui.workspace import WorkspaceStore
 
 AuditRunnerFn = Callable[[AuditRequest, Settings], Awaitable[AuditResult]]
+ScanRunnerFn = Callable[[str, Settings, bool, bool], Awaitable[ScanReport]]
 
 _TERMINAL_STATES = frozenset({"completed", "cancelled", "failed"})
 _MAX_RETAINED_JOBS = 20
@@ -44,10 +46,28 @@ async def _default_audit_runner(request: AuditRequest, settings: Settings) -> Au
     return await run_audit(request, settings=settings)
 
 
+async def _default_scan_runner(
+    url: str,
+    settings: Settings,
+    use_defender: bool,
+    use_guarddog: bool,
+) -> ScanReport:
+    return await scan_repository_async(
+        url,
+        settings=settings,
+        use_defender=use_defender,
+        use_guarddog=use_guarddog,
+    )
+
+
 @dataclass
 class AuditJob:
     job_id: str
-    request: AuditRequest
+    kind: str = "audit"
+    request: AuditRequest | None = None
+    scan_url: str | None = None
+    use_defender: bool = False
+    use_guarddog: bool = False
     status: str = "running"
     started_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
@@ -56,6 +76,7 @@ class AuditJob:
     finished_monotonic: float | None = None
     history_id: str | None = None
     enriched_result: dict[str, Any] | None = None
+    raw_scan_report: ScanReport | None = None
     error_detail: str | None = None
     task: asyncio.Task[None] | None = None
     subscribers: set[asyncio.Queue[dict[str, Any] | None]] = field(default_factory=set)
@@ -76,14 +97,20 @@ class AuditJob:
     def snapshot(self, *, include_result: bool = True) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "job_id": self.job_id,
+            "kind": self.kind,
             "status": self.status,
             "started_at": self.started_at,
             "elapsed_ms": self.elapsed_ms,
-            "stack": self.request.stack,
-            "targets": [
-                {"name": t.name, "queries": list(t.queries)}
-                for t in self.request.targets
-            ],
+            "stack": self.request.stack if self.request else None,
+            "targets": (
+                [
+                    {"name": t.name, "queries": list(t.queries)}
+                    for t in self.request.targets
+                ]
+                if self.request
+                else []
+            ),
+            "scan_url": self.scan_url,
             "history_id": self.history_id,
             "error": self.error_detail,
         }
@@ -101,6 +128,7 @@ class AuditJobManager:
         settings: Settings | None = None,
         workspace: WorkspaceStore | None = None,
         audit_runner: AuditRunnerFn | None = None,
+        scan_runner: ScanRunnerFn | None = None,
         heartbeat_seconds: float = 0.4,
         dotenv_path: Path | None = None,
         keyring_backend: KeyringBackend | None = None,
@@ -108,6 +136,7 @@ class AuditJobManager:
         self._settings = settings or Settings.from_env(dotenv_path=dotenv_path)
         self._workspace = workspace or WorkspaceStore()
         self._runner: AuditRunnerFn = audit_runner or _default_audit_runner
+        self._scan_runner: ScanRunnerFn = scan_runner or _default_scan_runner
         self._heartbeat_seconds = max(0.05, heartbeat_seconds)
         self._dotenv_path = dotenv_path
         self._keyring: KeyringBackend = (
@@ -142,7 +171,7 @@ class AuditJobManager:
                 raise AuditConflictError(MESSAGES["audit_conflict"])
 
             job_id = uuid.uuid4().hex[:12]
-            job = AuditJob(job_id=job_id, request=request)
+            job = AuditJob(job_id=job_id, kind="audit", request=request)
             self._jobs[job_id] = job
             while len(self._jobs) > _MAX_RETAINED_JOBS:
                 oldest_id, oldest_job = next(iter(self._jobs.items()))
@@ -156,6 +185,38 @@ class AuditJobManager:
             )
             return job
 
+    async def start_scan(
+        self,
+        url: str,
+        *,
+        use_defender: bool = False,
+        use_guarddog: bool = False,
+    ) -> AuditJob:
+        async with self._lock:
+            if self._active_job is not None and not self._active_job.is_terminal:
+                raise AuditConflictError(MESSAGES["audit_conflict"])
+
+            job_id = uuid.uuid4().hex[:12]
+            job = AuditJob(
+                job_id=job_id,
+                kind="scan",
+                scan_url=url,
+                use_defender=bool(use_defender),
+                use_guarddog=bool(use_guarddog),
+            )
+            self._jobs[job_id] = job
+            while len(self._jobs) > _MAX_RETAINED_JOBS:
+                oldest_id, oldest_job = next(iter(self._jobs.items()))
+                if not oldest_job.is_terminal:
+                    break
+                self._jobs.pop(oldest_id, None)
+
+            self._active_job = job
+            job.task = asyncio.create_task(
+                self._execute_scan(job), name=f"copyrepo-scan-{job_id}"
+            )
+            return job
+
     async def _heartbeat_loop(self, job: AuditJob) -> None:
         while not job.is_terminal:
             await asyncio.sleep(self._heartbeat_seconds)
@@ -166,12 +227,81 @@ class AuditJobManager:
                         "event": "progress",
                         "data": {
                             "job_id": job.job_id,
+                            "kind": job.kind,
                             "status": "running",
                             "elapsed_ms": job.elapsed_ms,
-                            "targets_count": len(job.request.targets),
+                            "targets_count": len(job.request.targets) if job.request else 1,
                         },
                     },
                 )
+
+    async def _execute_scan(self, job: AuditJob) -> None:
+        heartbeat = asyncio.create_task(self._heartbeat_loop(job))
+        self._broadcast(
+            job,
+            {
+                "event": "started",
+                "data": job.snapshot(include_result=False),
+            },
+        )
+        try:
+            effective_settings, _ = build_effective_settings(
+                self._settings,
+                workspace=self._workspace,
+                dotenv_path=self._dotenv_path,
+                keyring_backend=self._keyring,
+            )
+            assert job.scan_url is not None
+            report = await self._scan_runner(
+                job.scan_url,
+                effective_settings,
+                job.use_defender,
+                job.use_guarddog,
+            )
+            hist_entry = self._workspace.record_scan(report)
+            enriched = enrich_scan_for_ui(report, settings=effective_settings)
+            job.finished_monotonic = time.perf_counter()
+            job.history_id = hist_entry["id"]
+            job.raw_scan_report = report
+            job.enriched_result = enriched
+            job.status = "completed"
+            self._broadcast(
+                job,
+                {
+                    "event": "completed",
+                    "data": job.snapshot(include_result=True),
+                },
+            )
+        except asyncio.CancelledError:
+            job.finished_monotonic = time.perf_counter()
+            job.status = "cancelled"
+            job.error_detail = MESSAGES["audit_cancelled"]
+            self._broadcast(
+                job,
+                {
+                    "event": "cancelled",
+                    "data": job.snapshot(include_result=False),
+                },
+            )
+            raise
+        except Exception as exc:
+            job.finished_monotonic = time.perf_counter()
+            job.status = "failed"
+            job.error_detail = str(exc)
+            self._broadcast(
+                job,
+                {
+                    "event": "failed",
+                    "data": job.snapshot(include_result=False),
+                },
+            )
+        finally:
+            heartbeat.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await heartbeat
+            if self._active_job is job:
+                self._active_job = None
+            self._broadcast(job, None)
 
     async def _execute_job(self, job: AuditJob) -> None:
         heartbeat = asyncio.create_task(self._heartbeat_loop(job))

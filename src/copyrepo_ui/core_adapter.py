@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import shutil
+import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -17,6 +20,12 @@ from copyrepo.formatter import (
     format_prompt_output,
 )
 from copyrepo.models import AuditRequest, AuditResult, RepoCandidate
+from copyrepo.security import (
+    ScanReport,
+    format_scan_compact,
+    format_scan_human,
+    format_scan_json,
+)
 
 from copyrepo_ui.credentials import (
     KeyringBackend,
@@ -96,6 +105,8 @@ def inspect_core_capabilities() -> dict[str, Any]:
         "stack_alias_notice": MESSAGES["stack_alias_notice"],
         "flag_explanations": FLAG_EXPLANATIONS,
         "core_gaps": list(CORE_GAPS),
+        "is_windows": sys.platform == "win32",
+        "docker_available": shutil.which("docker") is not None,
     }
 
 
@@ -280,6 +291,59 @@ def compute_assay_geometry(score: dict[str, float] | Any) -> dict[str, Any]:
         "solid_width": solid_width,
         "penalty_left": penalty_left,
         "penalty_width": penalty_width,
+    }
+
+
+_ALLOWED_SCAN_HOSTS = frozenset(
+    {"github.com", "www.github.com", "skills.sh", "www.skills.sh"}
+)
+
+
+def validate_scan_url_strict(raw_url: object) -> str:
+    """Strictly allow only https://github.com/... and https://skills.sh/... (and www.).
+
+    Rejects http://, file://, IPs, explicit ports, credentials, or lookalike hosts.
+    """
+    if not isinstance(raw_url, str):
+        raise ValueError(MESSAGES["scan_invalid_url"])
+    text = raw_url.strip()
+    if not text or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in text):
+        raise ValueError(MESSAGES["scan_invalid_url"])
+
+    parsed = urlsplit(text)
+    if parsed.scheme.lower() != "https":
+        raise ValueError(MESSAGES["scan_invalid_url"])
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(MESSAGES["scan_invalid_url"])
+    if parsed.port is not None:
+        raise ValueError(MESSAGES["scan_invalid_url"])
+
+    host = (parsed.hostname or "").lower()
+    if host not in _ALLOWED_SCAN_HOSTS:
+        raise ValueError(MESSAGES["scan_invalid_url"])
+
+    segments = [s for s in parsed.path.split("/") if s]
+    if len(segments) < 2:
+        raise ValueError(MESSAGES["scan_invalid_url"])
+    return text
+
+
+def render_scan_exports(report: ScanReport, settings: Settings | None = None) -> dict[str, Any]:
+    cfg = settings or Settings.from_env()
+    human = format_scan_human(report)
+    raw_json = format_scan_json(report)
+    compact = format_scan_compact(report, max_chars=cfg.max_output_chars)
+    return {
+        "human": human,
+        "json": raw_json,
+        "compact": compact,
+    }
+
+
+def enrich_scan_for_ui(report: ScanReport, settings: Settings | None = None) -> dict[str, Any]:
+    return {
+        "report": report.model_dump(mode="json"),
+        "exports": render_scan_exports(report, settings=settings),
     }
 
 

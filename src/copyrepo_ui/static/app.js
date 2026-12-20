@@ -17,6 +17,7 @@ import {
   createSettingsDrawerController,
   renderCompareView,
   renderHistoryView,
+  renderSecurityView,
   renderShortlistView,
 } from "/views.js";
 
@@ -26,10 +27,19 @@ const state = {
   targets: [{ name: "", queries: "" }],
   selectedProfile: "library",
   activeJobId: null,
+  activeJobKind: null,
   eventSource: null,
   timerHandle: null,
   startedAtMs: 0,
   currentAuditData: null,
+  currentScanData: null,
+  currentScanJobId: null,
+  currentScanHistoryId: null,
+  scanUrl: "",
+  scanUseDefender: false,
+  scanUseGuarddog: false,
+  scanError: null,
+  scanElapsedText: "0.0 s",
   expandedSlugs: new Set(),
   compareMap: new Map(), // lowerSlug -> ScoredRepo
   shortlistSet: new Set(), // lowerSlug
@@ -949,6 +959,160 @@ function applyDefaultsToWorkbench(defaults) {
   }
 }
 
+async function startSecurityScan(payload) {
+  setBanner("");
+  state.scanError = null;
+  try {
+    const started = await apiFetch("/api/scans", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    state.activeJobId = started.job_id;
+    state.activeJobKind = "scan";
+    state.currentScanJobId = started.job_id;
+    state.currentScanHistoryId = null;
+    state.startedAtMs = performance.now();
+    state.scanElapsedText = "0.0 s";
+    if (state.timerHandle) clearInterval(state.timerHandle);
+    state.timerHandle = setInterval(() => {
+      const secs = ((performance.now() - state.startedAtMs) / 1000).toFixed(1);
+      state.scanElapsedText = `${secs} s`;
+      const clk = document.getElementById("scan-elapsed-clock");
+      if (clk) clk.textContent = state.scanElapsedText;
+    }, 150);
+    if (state.activeView === "security") {
+      renderSecurityView(els.viewSecondary, buildViewContext());
+    }
+    subscribeToScanEvents(started.job_id);
+  } catch (err) {
+    state.scanError = err.message || STRINGS.errors.networkFailure;
+    if (state.activeView === "security") {
+      renderSecurityView(els.viewSecondary, buildViewContext());
+    }
+  }
+}
+
+function subscribeToScanEvents(jobId) {
+  closeEventSource();
+  const es = new EventSource(`/api/audits/${encodeURIComponent(jobId)}/events`);
+  state.eventSource = es;
+
+  es.addEventListener("progress", (ev) => {
+    try {
+      const data = JSON.parse(ev.data);
+      if (typeof data.elapsed_ms === "number") {
+        state.scanElapsedText = `${(data.elapsed_ms / 1000).toFixed(1)} s`;
+        const clk = document.getElementById("scan-elapsed-clock");
+        if (clk) clk.textContent = state.scanElapsedText;
+      }
+    } catch {
+      // ignore malformed heartbeat
+    }
+  });
+
+  es.addEventListener("completed", (ev) => {
+    closeEventSource();
+    if (state.timerHandle) {
+      clearInterval(state.timerHandle);
+      state.timerHandle = null;
+    }
+    state.activeJobId = null;
+    state.activeJobKind = null;
+    try {
+      const snapshot = JSON.parse(ev.data);
+      if (snapshot && snapshot.data) {
+        state.currentScanData = snapshot.data;
+        state.currentScanJobId = snapshot.job_id || jobId;
+        state.currentScanHistoryId = snapshot.history_id || null;
+        state.historyCount = Math.min(50, state.historyCount + 1);
+        updateCountsUI();
+      }
+    } catch (err) {
+      state.scanError = err.message;
+    }
+    if (state.activeView === "security") {
+      renderSecurityView(els.viewSecondary, buildViewContext());
+    }
+  });
+
+  es.addEventListener("cancelled", () => {
+    closeEventSource();
+    if (state.timerHandle) {
+      clearInterval(state.timerHandle);
+      state.timerHandle = null;
+    }
+    state.activeJobId = null;
+    state.activeJobKind = null;
+    state.scanError = STRINGS.security.cancelledMsg;
+    if (state.activeView === "security") {
+      renderSecurityView(els.viewSecondary, buildViewContext());
+    }
+  });
+
+  es.addEventListener("failed", (ev) => {
+    closeEventSource();
+    if (state.timerHandle) {
+      clearInterval(state.timerHandle);
+      state.timerHandle = null;
+    }
+    state.activeJobId = null;
+    state.activeJobKind = null;
+    let detail = STRINGS.errors.networkFailure;
+    try {
+      const parsed = JSON.parse(ev.data);
+      if (parsed && parsed.error) detail = parsed.error;
+    } catch {
+      // keep fallback
+    }
+    state.scanError = detail;
+    if (state.activeView === "security") {
+      renderSecurityView(els.viewSecondary, buildViewContext());
+    }
+  });
+
+  es.onerror = async () => {
+    if (!state.activeJobId || state.activeJobKind !== "scan") return;
+    closeEventSource();
+    if (state.timerHandle) {
+      clearInterval(state.timerHandle);
+      state.timerHandle = null;
+    }
+    try {
+      const snap = await apiFetch(`/api/audits/${encodeURIComponent(jobId)}`);
+      state.activeJobId = null;
+      state.activeJobKind = null;
+      if (snap.status === "completed" && snap.data) {
+        state.currentScanData = snap.data;
+        state.currentScanJobId = snap.job_id || jobId;
+        state.currentScanHistoryId = snap.history_id || null;
+        updateCountsUI();
+      } else if (snap.status === "cancelled") {
+        state.scanError = STRINGS.security.cancelledMsg;
+      } else {
+        state.scanError = snap.error || STRINGS.errors.networkFailure;
+      }
+    } catch {
+      state.activeJobId = null;
+      state.activeJobKind = null;
+      state.scanError = STRINGS.errors.networkFailure;
+    }
+    if (state.activeView === "security") {
+      renderSecurityView(els.viewSecondary, buildViewContext());
+    }
+  };
+}
+
+function loadSavedScanIntoSecurity(enrichedScan, historyId) {
+  state.currentScanData = enrichedScan;
+  state.currentScanJobId = null;
+  state.currentScanHistoryId = historyId || null;
+  state.scanError = null;
+  if (enrichedScan?.report?.target?.original_url) {
+    state.scanUrl = enrichedScan.report.target.original_url;
+  }
+  switchView("security");
+}
+
 function buildViewContext() {
   return {
     state,
@@ -961,6 +1125,9 @@ function buildViewContext() {
     applyDefaultsToWorkbench,
     populateFormFromSummary,
     loadSavedAuditIntoWorkbench,
+    loadSavedScanIntoSecurity,
+    startSecurityScan,
+    cancelActiveJob: handleCancelAudit,
   };
 }
 
@@ -1005,6 +1172,12 @@ function switchView(viewName) {
   if (viewName === "compare") {
     els.viewHeading.textContent = STRINGS.compare.heading;
     renderCompareView(els.viewSecondary, ctx);
+    return;
+  }
+
+  if (viewName === "security") {
+    els.viewHeading.textContent = STRINGS.security.heading;
+    renderSecurityView(els.viewSecondary, ctx);
     return;
   }
 
@@ -1107,8 +1280,13 @@ async function initApp() {
 
     if (meta.active_job && meta.active_job.job_id) {
       state.activeJobId = meta.active_job.job_id;
-      setRunningUI(true);
-      subscribeToAuditEvents(meta.active_job.job_id);
+      state.activeJobKind = meta.active_job.kind || "audit";
+      if (state.activeJobKind === "scan") {
+        subscribeToScanEvents(meta.active_job.job_id);
+      } else {
+        setRunningUI(true);
+        subscribeToAuditEvents(meta.active_job.job_id);
+      }
     }
   } catch (err) {
     setBanner(err.message || STRINGS.errors.networkFailure, "error");

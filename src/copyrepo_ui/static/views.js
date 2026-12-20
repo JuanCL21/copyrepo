@@ -400,26 +400,50 @@ export async function renderHistoryView(container, ctx) {
 
     const stackPill = document.createElement("span");
     stackPill.className = "mode-pill";
-    stackPill.textContent = entry.stack || STRINGS.history.anyStack;
+    const isScan = entry.kind === "scan";
+    stackPill.textContent = isScan
+      ? STRINGS.security.historyKindScan
+      : entry.stack || STRINGS.history.anyStack;
+
+    const kindPill = document.createElement("span");
+    kindPill.className = isScan ? "mode-pill history-kind-scan" : "mode-pill";
+    kindPill.textContent = isScan
+      ? `${STRINGS.security.historyKindScan}: ${entry.verdict || ""} (${entry.risk_score ?? 0}/100)`
+      : STRINGS.security.historyKindAudit;
 
     const countSpan = document.createElement("span");
     countSpan.className = "target-ledger-meta";
-    countSpan.textContent = `${entry.total_repos} ${STRINGS.history.reposReturned}`;
+    countSpan.textContent = isScan
+      ? `${entry.malware_count ?? 0} malware / ${entry.hygiene_count ?? 0} higiene`
+      : `${entry.total_repos} ${STRINGS.history.reposReturned}`;
 
-    metaTop.append(dateEl, stackPill, countSpan);
+    metaTop.append(dateEl, kindPill, isScan ? countSpan : stackPill);
+    if (!isScan) metaTop.appendChild(countSpan);
 
     const targetsList = document.createElement("div");
     targetsList.className = "history-targets";
-    for (const t of entry.targets_summary || []) {
+    if (isScan) {
       const line = document.createElement("div");
       line.className = "history-target-line";
       const tName = document.createElement("strong");
       tName.className = "cell-mono";
-      tName.textContent = `${t.name}: `;
-      const tQueries = document.createElement("span");
-      tQueries.textContent = (t.queries || []).join(", ");
-      line.append(tName, tQueries);
+      tName.textContent = entry.target_full_name || entry.original_url || "";
+      const tUrl = document.createElement("span");
+      tUrl.textContent = entry.original_url ? ` — ${entry.original_url}` : "";
+      line.append(tName, tUrl);
       targetsList.appendChild(line);
+    } else {
+      for (const t of entry.targets_summary || []) {
+        const line = document.createElement("div");
+        line.className = "history-target-line";
+        const tName = document.createElement("strong");
+        tName.className = "cell-mono";
+        tName.textContent = `${t.name}: `;
+        const tQueries = document.createElement("span");
+        tQueries.textContent = (t.queries || []).join(", ");
+        line.append(tName, tQueries);
+        targetsList.appendChild(line);
+      }
     }
 
     mainCol.append(metaTop, targetsList);
@@ -434,19 +458,27 @@ export async function renderHistoryView(container, ctx) {
     openBtn.addEventListener("click", async () => {
       try {
         const detail = await ctx.apiFetch(`/api/history/${encodeURIComponent(entry.id)}`);
-        ctx.loadSavedAuditIntoWorkbench(detail.data);
+        if (detail.kind === "scan" || isScan) {
+          ctx.loadSavedScanIntoSecurity(detail.data, detail.id);
+        } else {
+          ctx.loadSavedAuditIntoWorkbench(detail.data);
+        }
       } catch (err) {
         ctx.setBanner(err.message, "error");
       }
     });
 
-    const fillBtn = document.createElement("button");
-    fillBtn.type = "button";
-    fillBtn.className = "btn btn-compact";
-    fillBtn.textContent = STRINGS.history.fillFormBtn;
-    fillBtn.addEventListener("click", () => {
-      ctx.populateFormFromSummary(entry.targets_summary || [], entry.stack);
-    });
+    actionsCol.appendChild(openBtn);
+    if (!isScan) {
+      const fillBtn = document.createElement("button");
+      fillBtn.type = "button";
+      fillBtn.className = "btn btn-compact";
+      fillBtn.textContent = STRINGS.history.fillFormBtn;
+      fillBtn.addEventListener("click", () => {
+        ctx.populateFormFromSummary(entry.targets_summary || [], entry.stack);
+      });
+      actionsCol.appendChild(fillBtn);
+    }
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
@@ -463,7 +495,7 @@ export async function renderHistoryView(container, ctx) {
       }
     });
 
-    actionsCol.append(openBtn, fillBtn, delBtn);
+    actionsCol.appendChild(delBtn);
     card.append(mainCol, actionsCol);
     list.appendChild(card);
   }
@@ -827,6 +859,13 @@ export function createCommandPaletteController(ctx, exportController) {
         category: STRINGS.palette.catView,
         enabled: true,
         run: () => ctx.switchView("compare"),
+      },
+      {
+        id: "go-security",
+        label: STRINGS.palette.cmdSecurity,
+        category: STRINGS.palette.catView,
+        enabled: true,
+        run: () => ctx.switchView("security"),
       },
       {
         id: "go-history",
@@ -1676,4 +1715,446 @@ export function createSettingsDrawerController(ctx) {
   });
 
   return { open, close, isOpen: () => !backdrop.hidden };
+}
+
+/* ── 7. Security Review View (static repo & skill malware scanner) ──────── */
+
+function severityClass(sev) {
+  if (sev === "critical" || sev === "high") return "critical";
+  if (sev === "medium" || sev === "low") return "warning";
+  return "info";
+}
+
+function renderFindingRow(finding, S) {
+  const row = document.createElement("div");
+  row.className = "scan-finding-row";
+
+  const head = document.createElement("div");
+  head.className = "scan-finding-head";
+
+  const sevBadge = document.createElement("span");
+  sevBadge.className = `flag-badge ${severityClass(finding.severity)}`;
+  sevBadge.textContent = S.severityLabels[finding.severity] || finding.severity;
+
+  const idEl = document.createElement("span");
+  idEl.className = "cell-mono scan-finding-id";
+  idEl.textContent = finding.id;
+
+  const locEl = document.createElement("span");
+  locEl.className = "cell-mono scan-finding-loc";
+  locEl.textContent = `${finding.file}:${finding.line}`;
+
+  head.append(sevBadge, idEl, locEl);
+
+  const msgEl = document.createElement("p");
+  msgEl.className = "scan-finding-msg";
+  msgEl.textContent = finding.message; // Strictly textContent
+
+  row.append(head, msgEl);
+
+  if (finding.excerpt) {
+    const pre = document.createElement("pre");
+    pre.className = "scan-excerpt";
+    pre.textContent = finding.excerpt; // Strictly textContent — never innerHTML
+    row.appendChild(pre);
+  }
+  return row;
+}
+
+function renderGroupedFindings(findings, S) {
+  const wrap = document.createElement("div");
+  wrap.className = "scan-groups";
+  const groups = new Map();
+  for (const f of findings) {
+    const cat = f.category || "other";
+    if (!groups.has(cat)) groups.set(cat, []);
+    groups.get(cat).push(f);
+  }
+  for (const [cat, items] of groups.entries()) {
+    const groupEl = document.createElement("div");
+    groupEl.className = "scan-group";
+    const h4 = document.createElement("h4");
+    h4.className = "scan-group-title";
+    h4.textContent = `${S.categoryLabels[cat] || cat} (${items.length})`;
+    groupEl.appendChild(h4);
+    for (const f of items) {
+      groupEl.appendChild(renderFindingRow(f, S));
+    }
+    wrap.appendChild(groupEl);
+  }
+  return wrap;
+}
+
+export function renderSecurityView(container, ctx) {
+  container.innerHTML = "";
+  const S = STRINGS.security;
+  const isWindows = Boolean(ctx.state.meta?.capabilities?.is_windows);
+  const runningScan = Boolean(ctx.state.activeJobId && ctx.state.activeJobKind === "scan");
+
+  // Form Sheet
+  const form = document.createElement("form");
+  form.className = "spec-sheet";
+  form.id = "scan-form";
+  form.noValidate = true;
+
+  const lead = document.createElement("p");
+  lead.className = "spec-intro";
+  lead.textContent = S.lead;
+  form.appendChild(lead);
+
+  const urlGroup = document.createElement("div");
+  urlGroup.className = "field-group";
+  const urlLbl = document.createElement("label");
+  urlLbl.className = "field-label";
+  urlLbl.htmlFor = "scan-url-input";
+  urlLbl.textContent = S.urlLabel;
+  const urlIn = document.createElement("input");
+  urlIn.type = "url";
+  urlIn.id = "scan-url-input";
+  urlIn.className = "text-input mono-input";
+  urlIn.placeholder = S.urlPlaceholder;
+  urlIn.value = ctx.state.scanUrl || "";
+  urlIn.disabled = runningScan;
+  urlIn.addEventListener("input", (e) => {
+    ctx.state.scanUrl = e.target.value;
+  });
+  urlGroup.append(urlLbl, urlIn);
+  form.appendChild(urlGroup);
+
+  const optRow = document.createElement("div");
+  optRow.className = "checkbox-row";
+
+  let defCheck = null;
+  if (isWindows) {
+    const defLbl = document.createElement("label");
+    defLbl.className = "checkbox-label";
+    defCheck = document.createElement("input");
+    defCheck.type = "checkbox";
+    defCheck.id = "scan-defender-check";
+    defCheck.checked = Boolean(ctx.state.scanUseDefender);
+    defCheck.disabled = runningScan;
+    defCheck.addEventListener("change", (e) => {
+      ctx.state.scanUseDefender = e.target.checked;
+    });
+    const defTxt = document.createElement("span");
+    defTxt.textContent = S.defenderLabel;
+    defLbl.append(defCheck, defTxt);
+    optRow.appendChild(defLbl);
+  }
+
+  const gdLbl = document.createElement("label");
+  gdLbl.className = "checkbox-label";
+  const gdCheck = document.createElement("input");
+  gdCheck.type = "checkbox";
+  gdCheck.id = "scan-guarddog-check";
+  gdCheck.checked = Boolean(ctx.state.scanUseGuarddog);
+  gdCheck.disabled = runningScan;
+  gdCheck.addEventListener("change", (e) => {
+    ctx.state.scanUseGuarddog = e.target.checked;
+  });
+  const gdTxt = document.createElement("span");
+  gdTxt.textContent = S.guarddogLabel;
+  gdLbl.append(gdCheck, gdTxt);
+  optRow.appendChild(gdLbl);
+  form.appendChild(optRow);
+
+  const actions = document.createElement("div");
+  actions.className = "form-actions";
+  const rightWrap = document.createElement("div");
+  rightWrap.className = "form-actions-right";
+
+  const runBtn = document.createElement("button");
+  runBtn.type = "submit";
+  runBtn.id = "scan-run-btn";
+  runBtn.className = "btn btn-primary";
+  runBtn.textContent = S.runBtn;
+  runBtn.hidden = runningScan;
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.id = "scan-cancel-btn";
+  cancelBtn.className = "btn btn-danger";
+  cancelBtn.textContent = S.cancelBtn;
+  cancelBtn.hidden = !runningScan;
+  cancelBtn.addEventListener("click", () => ctx.cancelActiveJob());
+
+  rightWrap.append(runBtn, cancelBtn);
+  actions.appendChild(rightWrap);
+  form.appendChild(actions);
+
+  const errBox = document.createElement("div");
+  errBox.id = "scan-feedback";
+  errBox.className = "alert-banner";
+  errBox.setAttribute("role", "alert");
+  errBox.hidden = !ctx.state.scanError;
+  if (ctx.state.scanError) {
+    errBox.textContent = ctx.state.scanError;
+  }
+
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const rawUrl = (urlIn.value || "").trim();
+    if (!rawUrl) {
+      ctx.state.scanError = S.urlRequired;
+      renderSecurityView(container, ctx);
+      return;
+    }
+    ctx.state.scanError = null;
+    ctx.state.scanUrl = rawUrl;
+    await ctx.startSecurityScan({
+      url: rawUrl,
+      use_defender: Boolean(defCheck && defCheck.checked),
+      use_guarddog: Boolean(gdCheck.checked),
+    });
+  });
+
+  container.append(form, errBox);
+
+  // Progress bar while running
+  if (runningScan) {
+    const prog = document.createElement("div");
+    prog.className = "progress-strip";
+    prog.setAttribute("role", "status");
+    const info = document.createElement("div");
+    info.className = "progress-info";
+    const pt = document.createElement("p");
+    pt.className = "progress-title";
+    pt.textContent = S.runningTitle;
+    const trk = document.createElement("div");
+    trk.className = "progress-track";
+    const ind = document.createElement("div");
+    ind.className = "progress-indeterminate";
+    trk.appendChild(ind);
+    info.append(pt, trk);
+    const pr = document.createElement("div");
+    pr.className = "progress-right";
+    const clk = document.createElement("span");
+    clk.className = "elapsed-clock";
+    clk.id = "scan-elapsed-clock";
+    clk.textContent = ctx.state.scanElapsedText || "0.0 s";
+    pr.appendChild(clk);
+    prog.append(info, pr);
+    container.appendChild(prog);
+  }
+
+  const report = ctx.state.currentScanData?.report;
+  if (!report) {
+    if (!runningScan) {
+      const empty = document.createElement("div");
+      empty.className = "empty-calibration";
+      const h3 = document.createElement("h3");
+      h3.textContent = S.emptyTitle;
+      const p = document.createElement("p");
+      p.textContent = S.emptyBody;
+      empty.append(h3, p);
+      container.appendChild(empty);
+    }
+    return;
+  }
+
+  // Verdict Summary Card
+  const verdictTone =
+    report.verdict === "Peligroso"
+      ? "danger"
+      : report.verdict === "Revisar"
+        ? "warn"
+        : "clean";
+
+  const summary = document.createElement("section");
+  summary.className = `scan-summary scan-tone-${verdictTone}`;
+  summary.id = "scan-result-summary";
+
+  const sumTop = document.createElement("div");
+  sumTop.className = "scan-summary-top";
+
+  const leftVerdict = document.createElement("div");
+  const slugTitle = document.createElement("h3");
+  slugTitle.className = "scan-repo-title";
+  slugTitle.textContent = `${report.target.owner}/${report.target.repo}`;
+  const verdictBig = document.createElement("div");
+  verdictBig.className = "scan-verdict-line";
+  const vWord = document.createElement("strong");
+  vWord.className = "scan-verdict-word";
+  vWord.textContent = report.verdict;
+  const vScore = document.createElement("span");
+  vScore.className = "scan-score-chip cell-mono";
+  vScore.textContent = `${S.malwareScoreLabel}: ${report.risk_score} / 100`;
+  verdictBig.append(vWord, vScore);
+  const disc = document.createElement("p");
+  disc.className = "scan-disclaimer";
+  disc.textContent = report.disclaimer;
+  leftVerdict.append(slugTitle, verdictBig, disc);
+
+  const exportWrap = document.createElement("div");
+  exportWrap.className = "scan-export-actions";
+  const expStatus = document.createElement("span");
+  expStatus.className = "inline-status";
+  expStatus.setAttribute("aria-live", "polite");
+
+  async function downloadScanExport(fmt) {
+    try {
+      const payload = { format: fmt };
+      if (ctx.state.currentScanJobId) payload.job_id = ctx.state.currentScanJobId;
+      if (ctx.state.currentScanHistoryId) payload.history_id = ctx.state.currentScanHistoryId;
+      const res = await ctx.apiFetch("/api/scans/export", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      const mime = fmt === "json" ? "application/json" : "text/markdown";
+      const blob = new Blob([res.content + "\n"], { type: `${mime};charset=utf-8` });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = res.filename || `copyrepo-scan.${fmt === "json" ? "json" : "md"}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      expStatus.textContent = S.exportDoneMsg;
+    } catch (err) {
+      ctx.setBanner(err.message, "error");
+    }
+  }
+
+  const btnHuman = document.createElement("button");
+  btnHuman.type = "button";
+  btnHuman.className = "btn btn-compact";
+  btnHuman.id = "scan-export-human";
+  btnHuman.textContent = S.exportHumanBtn;
+  btnHuman.addEventListener("click", () => downloadScanExport("human"));
+
+  const btnJson = document.createElement("button");
+  btnJson.type = "button";
+  btnJson.className = "btn btn-compact";
+  btnJson.id = "scan-export-json";
+  btnJson.textContent = S.exportJsonBtn;
+  btnJson.addEventListener("click", () => downloadScanExport("json"));
+
+  exportWrap.append(btnHuman, btnJson, expStatus);
+  sumTop.append(leftVerdict, exportWrap);
+
+  const ranEngines = (report.engines || []).filter((e) => e.status === "ran").map((e) => e.name);
+  const skipEngines = (report.engines || []).filter((e) => e.status !== "ran").map((e) => e.name);
+
+  const metaTbl = document.createElement("table");
+  metaTbl.className = "kv-table scan-meta-table";
+  for (const [k, v] of [
+    [S.commitLabel, report.target.commit_sha || "N/A"],
+    [S.filesLabel, String(report.files_scanned)],
+    [S.enginesRanLabel, ranEngines.join(", ") || "ninguno"],
+    [S.enginesSkipLabel, skipEngines.join(", ") || "ninguno"],
+  ]) {
+    const tr = document.createElement("tr");
+    const tdK = document.createElement("td");
+    tdK.textContent = k;
+    const tdV = document.createElement("td");
+    tdV.className = "breakable-path";
+    tdV.textContent = v;
+    tr.append(tdK, tdV);
+    metaTbl.appendChild(tr);
+  }
+  summary.append(sumTop, metaTbl);
+  container.appendChild(summary);
+
+  // Malware Signals Section
+  const malSec = document.createElement("section");
+  malSec.className = "target-ledger scan-section";
+  const malHdr = document.createElement("div");
+  malHdr.className = "target-ledger-header";
+  const malH3 = document.createElement("h3");
+  malH3.className = "target-ledger-title";
+  malH3.textContent = `${S.malwareSectionTitle} (${(report.findings || []).length})`;
+  malHdr.appendChild(malH3);
+  malSec.appendChild(malHdr);
+
+  if (!report.findings || report.findings.length === 0) {
+    const p = document.createElement("p");
+    p.className = "scan-empty-inline";
+    p.textContent = S.noMalwareFindings;
+    malSec.appendChild(p);
+  } else {
+    malSec.appendChild(renderGroupedFindings(report.findings, S));
+  }
+  container.appendChild(malSec);
+
+  // Security Hygiene Section (separate axis, NO score/verdict impact)
+  const hygSec = document.createElement("section");
+  hygSec.className = "target-ledger scan-section";
+  hygSec.id = "scan-hygiene-section";
+  const hygHdr = document.createElement("div");
+  hygHdr.className = "target-ledger-header";
+  const hygH3 = document.createElement("h3");
+  hygH3.className = "target-ledger-title";
+  hygH3.textContent = `${S.hygieneSectionTitle} (${(report.hygiene_findings || []).length})`;
+  hygHdr.appendChild(hygH3);
+  hygSec.appendChild(hygHdr);
+
+  if (!report.hygiene_findings || report.hygiene_findings.length === 0) {
+    const p = document.createElement("p");
+    p.className = "scan-empty-inline";
+    p.textContent = S.noHygieneFindings;
+    hygSec.appendChild(p);
+  } else {
+    hygSec.appendChild(renderGroupedFindings(report.hygiene_findings, S));
+  }
+  container.appendChild(hygSec);
+
+  // Binaries Table (read-only SHA-256 + VirusTotal link)
+  if (report.binaries && report.binaries.length > 0) {
+    const binSec = document.createElement("section");
+    binSec.className = "target-ledger scan-section";
+    const binHdr = document.createElement("div");
+    binHdr.className = "target-ledger-header";
+    const binH3 = document.createElement("h3");
+    binH3.className = "target-ledger-title";
+    binH3.textContent = `${S.binariesSectionTitle} (${report.binaries.length})`;
+    const binNote = document.createElement("span");
+    binNote.className = "target-ledger-meta";
+    binNote.textContent = S.binariesNote;
+    binHdr.append(binH3, binNote);
+    binSec.appendChild(binHdr);
+
+    const tblWrap = document.createElement("div");
+    tblWrap.className = "scan-bin-scroll";
+    const tbl = document.createElement("table");
+    tbl.className = "compare-table scan-bin-table";
+    const thead = document.createElement("thead");
+    const htr = document.createElement("tr");
+    for (const lbl of [S.colBinaryFile, S.colBinarySize, S.colBinaryHash, S.colBinaryVt]) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = lbl;
+      htr.appendChild(th);
+    }
+    thead.appendChild(htr);
+    tbl.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    for (const b of report.binaries) {
+      const tr = document.createElement("tr");
+      const tdF = document.createElement("td");
+      tdF.className = "cell-mono breakable-path";
+      tdF.textContent = b.file;
+      const tdS = document.createElement("td");
+      tdS.className = "cell-mono";
+      tdS.textContent = fmtBytes(b.size_bytes);
+      const tdH = document.createElement("td");
+      tdH.className = "cell-mono breakable-path";
+      tdH.textContent = b.sha256;
+      const tdV = document.createElement("td");
+      const a = document.createElement("a");
+      a.className = "repo-slug-link";
+      a.href = b.virustotal_url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = S.vtLinkLabel;
+      tdV.appendChild(a);
+      tr.append(tdF, tdS, tdH, tdV);
+      tbody.appendChild(tr);
+    }
+    tbl.appendChild(tbody);
+    tblWrap.appendChild(tbl);
+    binSec.appendChild(tblWrap);
+    container.appendChild(binSec);
+  }
 }

@@ -19,15 +19,18 @@ from starlette.types import ASGIApp
 
 from copyrepo.config import Settings
 from copyrepo.models import AuditRequest, AuditResult
+from copyrepo.security import ScanReport, format_scan_human, format_scan_json
 
 from copyrepo_ui.core_adapter import (
     enrich_result_for_ui,
+    enrich_scan_for_ui,
     inspect_cache_status,
     inspect_core_capabilities,
     inspect_env_status,
     purge_expired_cache,
     render_exports,
     run_doctor_checks,
+    validate_scan_url_strict,
 )
 from copyrepo_ui.credentials import (
     GitHubNetworkError,
@@ -47,6 +50,7 @@ from copyrepo_ui.jobs import (
     AuditJobManager,
     AuditNotFoundError,
     AuditRunnerFn,
+    ScanRunnerFn,
 )
 from copyrepo_ui.messages import MESSAGES
 from copyrepo_ui.security import LoopbackSecurityMiddleware
@@ -73,6 +77,7 @@ def create_app(
     workspace: WorkspaceStore | None = None,
     job_manager: AuditJobManager | None = None,
     audit_runner: AuditRunnerFn | None = None,
+    scan_runner: ScanRunnerFn | None = None,
     dotenv_path: Path | None = None,
     keyring_backend: KeyringBackend | None = None,
 ) -> ASGIApp:
@@ -84,6 +89,7 @@ def create_app(
         settings=cfg,
         workspace=store,
         audit_runner=audit_runner,
+        scan_runner=scan_runner,
         dotenv_path=dotenv_path,
         keyring_backend=kr,
     )
@@ -183,10 +189,21 @@ def create_app(
             return JSONResponse(
                 {"detail": MESSAGES["history_not_found"]}, status_code=404
             )
+        if entry.get("kind") == "scan" or ("report" in entry and "result" not in entry):
+            report_obj = ScanReport.model_validate(entry["report"])
+            return JSONResponse(
+                {
+                    "id": entry["id"],
+                    "kind": "scan",
+                    "created_at": entry["created_at"],
+                    "data": enrich_scan_for_ui(report_obj, settings=cfg),
+                }
+            )
         result_obj = AuditResult.model_validate(entry["result"])
         return JSONResponse(
             {
                 "id": entry["id"],
+                "kind": "audit",
                 "created_at": entry["created_at"],
                 "data": enrich_result_for_ui(result_obj, settings=cfg),
             }
@@ -360,12 +377,79 @@ def create_app(
             }
         )
 
+    async def post_scan(request: Request) -> JSONResponse:
+        try:
+            payload = await _read_json(request)
+            scan_url = validate_scan_url_strict(payload.get("url"))
+        except ValueError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=422)
+
+        use_defender = bool(payload.get("use_defender", False))
+        use_guarddog = bool(payload.get("use_guarddog", False))
+        try:
+            job = await jobs.start_scan(
+                scan_url,
+                use_defender=use_defender,
+                use_guarddog=use_guarddog,
+            )
+        except AuditConflictError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=409)
+        return JSONResponse(job.snapshot(include_result=False), status_code=202)
+
+    async def post_scan_export(request: Request) -> JSONResponse:
+        try:
+            payload = await _read_json(request)
+        except ValueError:
+            return JSONResponse({"detail": MESSAGES["invalid_payload"]}, status_code=422)
+
+        fmt = str(payload.get("format") or "human").strip().lower()
+        if fmt not in ("human", "json"):
+            return JSONResponse(
+                {"detail": MESSAGES["scan_export_bad_format"]}, status_code=422
+            )
+
+        job_id = str(payload.get("job_id") or "").strip()
+        history_id = str(payload.get("history_id") or "").strip()
+        report_obj: ScanReport | None = None
+
+        if job_id:
+            try:
+                job = jobs.get_job(job_id)
+                if job.kind == "scan" and job.raw_scan_report is not None:
+                    report_obj = job.raw_scan_report
+            except AuditNotFoundError:
+                report_obj = None
+        if report_obj is None and history_id:
+            entry = store.get_history_entry(history_id)
+            if entry is not None and entry.get("kind") == "scan" and "report" in entry:
+                report_obj = ScanReport.model_validate(entry["report"])
+
+        if report_obj is None:
+            return JSONResponse(
+                {"detail": MESSAGES["scan_export_not_found"]}, status_code=404
+            )
+
+        content = (
+            format_scan_json(report_obj)
+            if fmt == "json"
+            else format_scan_human(report_obj)
+        )
+        return JSONResponse(
+            {
+                "format": fmt,
+                "content": content,
+                "filename": f"copyrepo-scan-{report_obj.target.owner}-{report_obj.target.repo}.{'json' if fmt == 'json' else 'md'}",
+            }
+        )
+
     routes = [
         Route("/api/meta", get_meta, methods=["GET"]),
         Route("/api/audits", post_audit, methods=["POST"]),
         Route("/api/audits/{job_id}", get_audit, methods=["GET"]),
         Route("/api/audits/{job_id}/events", stream_audit_events, methods=["GET"]),
         Route("/api/audits/{job_id}/cancel", cancel_audit, methods=["POST"]),
+        Route("/api/scans", post_scan, methods=["POST"]),
+        Route("/api/scans/export", post_scan_export, methods=["POST"]),
         Route("/api/export", post_export, methods=["POST"]),
         Route("/api/history", list_history, methods=["GET"]),
         Route("/api/history/{entry_id}", get_history_item, methods=["GET"]),
