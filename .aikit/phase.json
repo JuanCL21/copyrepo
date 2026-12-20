@@ -1,6 +1,6 @@
 {
-  "phase": "ui",
-  "changed_at": "2026-12-19T00:36:19+00:00",
-  "note": "Inicio de interfaz para busqueda humana",
+  "phase": "core",
+  "changed_at": "2026-12-20T01:13:37+00:00",
+  "note": "v0.4 nucleo",
   "rule": "Only a human changes this file (aikit phase). Agents read it, never write it."
 }
