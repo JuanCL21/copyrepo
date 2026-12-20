@@ -389,3 +389,32 @@ async def test_scorecard_direct_fallback_contributors_and_releases() -> None:
 
         (rel_dt, has_assets), w_r = await gh.fetch_latest_release("acme/fw")
         assert w_r is None and rel_dt is not None and has_assets is True
+
+
+def test_hardware_c_cpp_queries_and_bonus_both_languages() -> None:
+    from copyrepo.config import Settings
+    from copyrepo.providers.github import GitHubProvider
+
+    gh = GitHubProvider(httpx.AsyncClient(), Settings())
+    for stack in ("c", "cpp", "c++"):
+        q = gh._build_search_query("usb hid mouse", stack, profile="hardware")
+        assert "language:C" in q and "language:C++" in q
+
+    # Non-hardware profile keeps single language qualifier
+    q_lib = gh._build_search_query("usb hid mouse", "cpp", profile="library")
+    assert "language:C++" in q_lib and "language:C " not in q_lib
+
+    hw_req = _make_request(stack="cpp", profile="hardware", min_stars=10)
+    for lang in ("C", "C++"):
+        repo = _make_repo(
+            full_name=f"acme/hid-{lang.lower()}",
+            language=lang,
+            stars=50,
+            forks=10,
+            topics=["rp2040", "usb-hid"],
+            hygiene=RepoHygiene(has_firmware_markers=True),
+            pushed_at=NOW - timedelta(days=5),
+        )
+        scored = score_candidate("hid", repo, SecurityMetrics(), PackageMetrics(), hw_req, now=NOW)
+        assert scored.integration_mode == "Firmware"
+        assert scored.score.integration_fit == 16.0  # 11 Firmware base + 5 stack match

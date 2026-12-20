@@ -195,6 +195,7 @@ class GitHubProvider:
         query: str,
         stack: str | None,
         *,
+        profile: str = "library",
         restrict_metadata: bool = True,
         include_archived: bool = False,
         max_age_days: int | None = None,
@@ -208,7 +209,9 @@ class GitHubProvider:
         parts = [cleaned]
         if restrict_metadata and "in:" not in cleaned.lower():
             parts.append("in:name,description,topics")
-        if gh_lang:
+        if profile == "hardware" and stack_key in ("c", "cpp", "c++"):
+            parts.append("language:C language:C++")
+        elif gh_lang:
             parts.append(f"language:{gh_lang}")
         elif stack_key:
             parts.append(stack_key)
@@ -283,11 +286,13 @@ class GitHubProvider:
         include_archived: bool = False,
         max_age_days: int | None = None,
         now: datetime | None = None,
+        profile: str = "library",
     ) -> tuple[list[RepoCandidate], str | None]:
         """Search GitHub repositories with metadata-focused relevance and broad fallback."""
         strict_query = self._build_search_query(
             query,
             stack,
+            profile=profile,
             restrict_metadata=True,
             include_archived=include_archived,
             max_age_days=max_age_days,
@@ -309,6 +314,7 @@ class GitHubProvider:
             broad_query = self._build_search_query(
                 query,
                 stack,
+                profile=profile,
                 restrict_metadata=False,
                 include_archived=include_archived,
                 max_age_days=max_age_days,

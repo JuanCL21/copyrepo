@@ -128,6 +128,7 @@ async def run_audit(
                         include_archived=request.include_archived,
                         max_age_days=max_age_days,
                         now=ref_now,
+                        profile=request.profile,
                     )
 
             async def _bounded_discover(
