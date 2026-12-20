@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from copyrepo.models import AuditResult, ScoredRepo
+from copyrepo.security import ScanReport
 
 MAX_HISTORY_ENTRIES = 50
 
@@ -134,6 +135,7 @@ class WorkspaceStore:
         total_repos = sum(len(r.top_repos) for r in result.results)
         entry: dict[str, Any] = {
             "id": entry_id,
+            "kind": "audit",
             "created_at": ts.isoformat(),
             "stack": result.request.stack,
             "targets_summary": [
@@ -150,13 +152,41 @@ class WorkspaceStore:
             self._write_unlocked(state)
         return entry
 
+    def record_scan(
+        self,
+        report: ScanReport,
+        *,
+        created_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts = (created_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        entry_id = uuid.uuid4().hex[:12]
+        entry: dict[str, Any] = {
+            "id": entry_id,
+            "kind": "scan",
+            "created_at": ts.isoformat(),
+            "target_full_name": report.target.full_name,
+            "original_url": report.target.original_url,
+            "commit_sha": report.target.commit_sha,
+            "risk_score": report.risk_score,
+            "verdict": report.verdict,
+            "malware_count": len(report.findings),
+            "hygiene_count": len(report.hygiene_findings),
+            "report": report.model_dump(mode="json"),
+        }
+        with self._lock:
+            state = self._read_unlocked()
+            history: list[dict[str, Any]] = [entry, *state["history"]]
+            state["history"] = history[:MAX_HISTORY_ENTRIES]
+            self._write_unlocked(state)
+        return entry
+
     def list_history(self, include_results: bool = False) -> list[dict[str, Any]]:
         with self._lock:
             history = self._read_unlocked()["history"]
             if include_results:
                 return list(history)
             return [
-                {k: v for k, v in item.items() if k != "result"}
+                {k: v for k, v in item.items() if k not in ("result", "report")}
                 for item in history
             ]
 

@@ -26,6 +26,9 @@ MESSAGES: dict[str, str] = {
     "token_deleted_still_active": "Eliminado del almacén del sistema, pero sigue activo el token de: {source_label}.",
     "token_test_ok": "Token válido y operativo.",
     "keyring_unavailable": "Almacén del sistema no disponible.",
+    "scan_invalid_url": "URL no permitida. Usa únicamente https://github.com/<owner>/<repo> o https://skills.sh/<owner>/<repo>/<skill> (sin http://, IPs, puertos ni otros dominios).",
+    "scan_export_not_found": "No se encontró el escaneo solicitado para exportar.",
+    "scan_export_bad_format": "Formato de exportación no válido. Usa 'human' o 'json'.",
 }
 
 FLAG_EXPLANATIONS: dict[str, dict[str, Any]] = {
