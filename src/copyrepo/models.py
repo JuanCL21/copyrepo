@@ -7,7 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-IntegrationMode = Literal["Package", "Docker", "CLI", "Source-Only"]
+IntegrationMode = Literal["Package", "Docker", "CLI", "Firmware", "Source-Only"]
+AuditProfile = Literal["library", "app", "hardware"]
 
 
 class CapabilityTarget(BaseModel):
@@ -42,8 +43,9 @@ class AuditRequest(BaseModel):
     stack: str | None = Field(
         default=None,
         max_length=40,
-        description="Target language or runtime stack (e.g., python, typescript, go, rust).",
+        description="Target language or runtime stack (e.g., python, typescript, go, rust, cpp).",
     )
+    profile: AuditProfile = Field(default="library")
     allow_agpl: bool = Field(default=False)
     prefer_docker: bool = Field(default=False)
     top_k: int = Field(default=3, ge=1, le=5)
@@ -70,6 +72,7 @@ class RepoHygiene(BaseModel):
     has_license_file: bool = False
     has_package_manifest: bool = False
     has_cli_markers: bool = False
+    has_firmware_markers: bool = False
     root_files: list[str] = Field(default_factory=list)
 
 
@@ -83,6 +86,9 @@ class RepoCandidate(BaseModel):
     stars: int = Field(default=0, ge=0)
     forks: int = Field(default=0, ge=0)
     open_issues: int = Field(default=0, ge=0)
+    subscribers_count: int | None = Field(default=None, ge=0)
+    contributors_count: int | None = Field(default=None, ge=0)
+    has_release_assets: bool = False
     archived: bool = False
     disabled: bool = False
     default_branch: str = "main"

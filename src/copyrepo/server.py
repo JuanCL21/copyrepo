@@ -7,7 +7,7 @@ import logging
 from fastmcp import FastMCP
 
 from copyrepo.config import Settings, configure_stderr_logging
-from copyrepo.models import AuditRequest, CapabilityTarget
+from copyrepo.models import AuditProfile, AuditRequest, CapabilityTarget
 from copyrepo.pipeline import run_audit
 from copyrepo.security import (
     FetchSecurityError,
@@ -26,10 +26,11 @@ mcp = FastMCP("copyrepo")
 async def audit_capabilities(
     targets: list[CapabilityTarget],
     stack: str | None = None,
+    profile: AuditProfile = "library",
     allow_agpl: bool = False,
     prefer_docker: bool = False,
     top_k: int = 3,
-    min_stars: int = 20,
+    min_stars: int | None = None,
     max_age_days: int = 540,
     include_archived: bool = False,
 ) -> str:
@@ -40,13 +41,15 @@ async def audit_capabilities(
     settings = Settings.from_env()
     configure_stderr_logging(settings.log_level)
 
+    effective_min_stars = min_stars if min_stars is not None else (10 if profile == "hardware" else 20)
     request = AuditRequest(
         targets=targets,
         stack=stack,
+        profile=profile,
         allow_agpl=allow_agpl,
         prefer_docker=prefer_docker,
         top_k=top_k,
-        min_stars=min_stars,
+        min_stars=effective_min_stars,
         max_age_days=max_age_days,
         include_archived=include_archived,
     )

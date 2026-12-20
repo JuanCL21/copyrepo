@@ -7,6 +7,7 @@ import re
 from datetime import datetime, timezone
 
 from copyrepo.models import (
+    AuditProfile,
     AuditRequest,
     IntegrationMode,
     PackageMetrics,
@@ -14,6 +15,11 @@ from copyrepo.models import (
     ScoreBreakdown,
     ScoredRepo,
     SecurityMetrics,
+)
+from copyrepo.stacks import STACK_ALIASES
+
+HARDWARE_TOPICS: frozenset[str] = frozenset(
+    {"arduino", "esp32", "rp2040", "stm32", "usb-hid", "firmware"}
 )
 
 _PERMISSIVE_LICENSES = frozenset(
@@ -53,7 +59,12 @@ COMPETING_DOMAINS: frozenset[str] = frozenset(
 )
 
 _TOS_RISK_RE = re.compile(
-    r"\b(self[\s-]?bot|user[\s-]?bot|fbchat|cookie[\s-]?login|session[\s-]?hijack|account[\s-]?automation|bypass[\s-]?captcha|scrape[\s-]?dm)\b",
+    r"\b("
+    r"self[\s-]?bot|user[\s-]?bot|fbchat|cookie[\s-]?login|session[\s-]?hijack|"
+    r"account[\s-]?automation|bypass[\s-]?captcha|scrape[\s-]?dm|"
+    r"undetected|anti[\s-]?cheat\s+bypass|bypass\s+anti[\s-]?cheat|"
+    r"humanize\s+input|avoid\s+detection|evade\s+detection"
+    r")\b",
     re.IGNORECASE,
 )
 
@@ -62,26 +73,7 @@ _UNOFFICIAL_RE = re.compile(
     re.IGNORECASE,
 )
 
-_STACK_ALIASES: dict[str, set[str]] = {
-    "python": {"python", "py", "pypi"},
-    "py": {"python", "py", "pypi"},
-    "typescript": {"typescript", "javascript", "ts", "js", "npm", "node", "nodejs"},
-    "ts": {"typescript", "javascript", "ts", "js", "npm", "node", "nodejs"},
-    "javascript": {"javascript", "typescript", "js", "ts", "npm", "node", "nodejs"},
-    "js": {"javascript", "typescript", "js", "ts", "npm", "node", "nodejs"},
-    "node": {"javascript", "typescript", "js", "ts", "npm", "node", "nodejs"},
-    "nodejs": {"javascript", "typescript", "js", "ts", "npm", "node", "nodejs"},
-    "go": {"go", "golang"},
-    "golang": {"go", "golang"},
-    "rust": {"rust", "cargo"},
-    "java": {"java", "kotlin", "maven"},
-    "kotlin": {"kotlin", "java", "maven"},
-    "ruby": {"ruby", "rubygems"},
-    "php": {"php", "packagist"},
-    "csharp": {"c#", "csharp", "dotnet", "nuget"},
-    "c#": {"c#", "csharp", "dotnet", "nuget"},
-    "dotnet": {"c#", "csharp", "dotnet", "nuget"},
-}
+_STACK_ALIASES: dict[str, set[str]] = STACK_ALIASES
 
 
 def _utc_now(now: datetime | None = None) -> datetime:
@@ -131,6 +123,7 @@ def infer_integration_mode(
     repo: RepoCandidate,
     package: PackageMetrics,
     prefer_docker: bool = False,
+    profile: AuditProfile = "library",
 ) -> IntegrationMode:
     """Classify how the repository can be integrated into a target project."""
     topics = {t.lower() for t in repo.topics}
@@ -140,15 +133,20 @@ def infer_integration_mode(
         or package.ecosystem == "docker"
         or "docker" in topics
     )
+    has_firmware = repo.hygiene.has_firmware_markers or bool(topics & HARDWARE_TOPICS)
     has_package = bool(package.package_name) or repo.hygiene.has_package_manifest
     has_cli = repo.hygiene.has_cli_markers or "cli" in topics
 
+    if profile == "hardware" and has_firmware:
+        return "Firmware"
     if prefer_docker and has_docker:
         return "Docker"
     if has_package:
         return "Package"
     if has_docker:
         return "Docker"
+    if has_firmware:
+        return "Firmware"
     if has_cli:
         return "CLI"
     return "Source-Only"
@@ -219,7 +217,22 @@ def _score_adoption(repo: RepoCandidate, package: PackageMetrics) -> float:
             + (0.10 * star_norm)
         )
     else:
-        adoption_norm = (0.55 * fork_norm) + (0.45 * star_norm)
+        contrib_norm = (
+            min(1.0, math.log10(repo.contributors_count + 1) / 2.5)
+            if repo.contributors_count is not None
+            else 0.30
+        )
+        watch_norm = (
+            min(1.0, math.log10(repo.subscribers_count + 1) / 3.5)
+            if repo.subscribers_count is not None
+            else 0.30
+        )
+        adoption_norm = (
+            (0.30 * star_norm)
+            + (0.30 * fork_norm)
+            + (0.25 * contrib_norm)
+            + (0.15 * watch_norm)
+        )
 
     return round(min(30.0, max(0.0, adoption_norm * 30.0)), 2)
 
@@ -230,19 +243,33 @@ def _score_integration_fit(
     mode: IntegrationMode,
     request: AuditRequest,
 ) -> float:
-    """Integration fit score (0-20) with stack match and prefer_docker boost."""
+    """Integration fit score (0-20) with stack match, profile boosts, and prefer_docker."""
     base_by_mode: dict[IntegrationMode, float] = {
         "Package": 13.0,
         "Docker": 12.0,
+        "Firmware": 11.0,
         "CLI": 9.0,
         "Source-Only": 4.0,
     }
     pts = base_by_mode[mode]
 
+    has_docker = (
+        repo.hygiene.has_dockerfile
+        or repo.hygiene.has_compose
+        or package.ecosystem == "docker"
+        or "docker" in {t.lower() for t in repo.topics}
+    )
+
+    if request.profile == "app":
+        if repo.has_release_assets:
+            pts += 3.0
+        if has_docker:
+            pts += 2.0
+
     if request.prefer_docker:
         if mode == "Docker":
             pts += 5.0
-        elif repo.hygiene.has_dockerfile or repo.hygiene.has_compose:
+        elif has_docker:
             pts += 3.0
 
     if request.stack is None:
@@ -317,7 +344,9 @@ def score_candidate(
     ).strip() or "N/A"
     agpl_flagged = "AGPL" in effective_license.upper()
 
-    mode = infer_integration_mode(repo, package, prefer_docker=request.prefer_docker)
+    mode = infer_integration_mode(
+        repo, package, prefer_docker=request.prefer_docker, profile=request.profile
+    )
 
     maintenance = _score_maintenance(repo, package, ref_now)
     adoption = _score_adoption(repo, package)
@@ -360,6 +389,13 @@ def score_candidate(
     if _UNOFFICIAL_RE.search(repo_text):
         flags.append("UNOFFICIAL")
         penalty += 8.0
+
+    # Suspicious star inflation heuristic
+    if repo.stars > 1000 and (
+        (repo.forks_count / repo.stars) < 0.02
+        or (repo.contributors_count is not None and repo.contributors_count <= 2)
+    ):
+        flags.append("STAR-ANOMALY")
 
     raw_total = maintenance + adoption + integration_fit + legal_security - penalty
     total = round(max(0.0, min(100.0, raw_total)), 1)

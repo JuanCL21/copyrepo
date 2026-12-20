@@ -93,15 +93,15 @@ def _sample_audit_result(slug: str = "trezor/cython-hidapi") -> AuditResult:
 
 def test_core_capabilities_introspection_and_flag_explanations() -> None:
     meta = inspect_core_capabilities()
-    assert meta["supports_profile"] is False
-    assert meta["supports_community_signals"] is False
+    assert meta["supports_profile"] is True
+    assert meta["supports_community_signals"] is True
     gap_ids = {g["id"] for g in meta["core_gaps"]}
     assert {"CG-01", "CG-02", "CG-03", "CG-04", "CG-05"} <= gap_ids
 
     profiles = {p["id"]: p for p in meta["profiles"]}
     assert profiles["library"]["enabled"] is True
-    assert profiles["hardware"]["enabled"] is False
-    assert profiles["hardware"]["badge"] == "v0.4"
+    assert profiles["hardware"]["enabled"] is True
+    assert profiles["hardware"]["badge"] is None
 
     stacks = {s["id"]: s for s in meta["stacks"]}
     assert "scala" in stacks and stacks["scala"]["partial_fit"] is True

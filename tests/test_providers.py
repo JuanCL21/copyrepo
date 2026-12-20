@@ -208,6 +208,12 @@ async def test_depsdev_success_404_429_timeout(settings: Settings) -> None:
     respx.get("https://api.deps.dev/v3/projects/github.com%2Forg%2F404").mock(
         return_value=httpx.Response(404)
     )
+    respx.get("https://api.scorecard.dev/projects/github.com/org/404").mock(
+        return_value=httpx.Response(404)
+    )
+    respx.get("https://api.scorecard.dev/projects/github.com/org/429").mock(
+        return_value=httpx.Response(404)
+    )
     respx.get("https://api.deps.dev/v3/projects/github.com%2Forg%2F429").mock(
         return_value=httpx.Response(429)
     )
