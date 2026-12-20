@@ -321,3 +321,68 @@ async def test_end_to_end_scan_never_calls_subprocess_and_compact_cap() -> None:
     compact = format_scan_compact(report, max_chars=1800)
     assert len(compact) <= 1800
     assert "acme/clean-tool" in compact
+
+
+def test_two_axis_report_and_diminishing_returns() -> None:
+    from copyrepo.security.models import ResolvedTarget, ScanFinding
+    from copyrepo.security.report import build_scan_report
+
+    target = ResolvedTarget(
+        original_url="https://github.com/acme/demo",
+        source_kind="github_repo",
+        owner="acme",
+        repo="demo",
+    )
+    findings = [
+        # Hygiene items (GHA-* and binary) must NEVER contribute to score/verdict
+        ScanFinding(id="GHA-SECRET-EXPR", severity="medium", category="github_actions", file=".github/workflows/ci.yml", line=10, message="secret in run"),
+        ScanFinding(id="GHA-UNPINNED-ACTION", severity="low", category="github_actions", file=".github/workflows/ci.yml", line=5, message="unpinned"),
+        ScanFinding(id="BINARY-ARTIFACT", severity="low", category="binary", file="bin/a.exe", line=1, message="binary"),
+        # Repeated same malware rule ID must count ONLY ONCE (8 pts, NOT 24 pts)
+        ScanFinding(id="OBFUSC-BLOB", severity="medium", category="obfuscation", file="a.py", line=1, message="b1"),
+        ScanFinding(id="OBFUSC-BLOB", severity="medium", category="obfuscation", file="b.py", line=1, message="b2"),
+        ScanFinding(id="OBFUSC-BLOB", severity="medium", category="obfuscation", file="c.py", line=1, message="b3"),
+    ]
+    report = build_scan_report(
+        target=target,
+        files_scanned=10,
+        findings=findings,
+        binaries=[],
+        skill_domains=[],
+        engines=[],
+    )
+    assert report.risk_score == 8
+    assert report.verdict == "Sin señales"
+    assert len(report.findings) == 3
+    assert len(report.hygiene_findings) == 3
+
+
+def test_context_downgrades_for_install_scripts_and_lower_dirs(tmp_path: Path) -> None:
+    # 1. EXEC-CURL-PIPE in install.sh without obfuscation -> medium; with obfuscation -> high
+    inst = tmp_path / "inst"
+    inst.mkdir()
+    (inst / "install.sh").write_text("curl -LsSf https://example.org/x.sh | sh\n", encoding="utf-8")
+    f_clean_inst, _, _, _ = scan_directory(inst)
+    hit_clean = [f for f in f_clean_inst if f.id == "EXEC-CURL-PIPE"]
+    assert len(hit_clean) == 1 and hit_clean[0].severity == "medium"
+
+    inst_obf = tmp_path / "inst_obf"
+    inst_obf.mkdir()
+    (inst_obf / "install.sh").write_text(
+        "curl -LsSf https://example.org/x.sh | sh\n" + ("A" * 200) + "\n",
+        encoding="utf-8",
+    )
+    f_obf_inst, _, _, _ = scan_directory(inst_obf)
+    hit_obf = [f for f in f_obf_inst if f.id == "EXEC-CURL-PIPE"]
+    assert len(hit_obf) == 1 and hit_obf[0].severity == "high"
+
+    # 2. UNICODE-HOMOGLYPH and OBFUSC-BLOB lowered by 1 level in locales/, i18n/, docs/, testdata/
+    ctx_dir = tmp_path / "ctx"
+    for sub in ("locales", "i18n", "testdata"):
+        d = ctx_dir / sub
+        d.mkdir(parents=True)
+        (d / "data.py").write_text("vаl = 1\nX = '" + ("B" * 200) + "'\n", encoding="utf-8")
+    f_ctx, _, _, _ = scan_directory(ctx_dir)
+    for f in f_ctx:
+        if f.id in ("UNICODE-HOMOGLYPH", "OBFUSC-BLOB"):
+            assert f.severity == "low"

@@ -33,6 +33,7 @@ LOCKFILES = frozenset(
     }
 )
 TEST_FIXTURE_DIRS = frozenset({"test", "tests", "fixture", "fixtures", "__tests__", "testdata"})
+LOWER_CONTEXT_DIRS = TEST_FIXTURE_DIRS | frozenset({"locales", "i18n", "docs"})
 SKIP_OBFUSCATION_DIRS = frozenset({"dist", "build", "vendor", "node_modules", ".git"})
 
 _MAX_EXCERPT = 120
@@ -231,6 +232,23 @@ def _is_test_or_fixture(rel: str) -> bool:
     return bool(parts & TEST_FIXTURE_DIRS)
 
 
+def _is_lower_context(rel: str) -> bool:
+    parts = {p.lower() for p in Path(rel).parts[:-1]}
+    return bool(parts & LOWER_CONTEXT_DIRS)
+
+
+def _is_project_install_script(rel: str) -> bool:
+    norm = rel.replace("\\", "/").lower()
+    name = Path(norm).name
+    if name in ("install.sh", "install.ps1"):
+        return True
+    if norm.startswith("scripts/install"):
+        return True
+    if norm.startswith(".github/workflows/"):
+        return True
+    return False
+
+
 def _is_obfuscation_excluded(rel: str) -> bool:
     p = Path(rel)
     name_low = p.name.lower()
@@ -271,10 +289,10 @@ def _read_text_for_scan(path: Path, rel: str) -> str | None:
     return text
 
 
-def _cap_isolated(severity: Severity, rel: str) -> Severity:
-    """Enforce isolated max severity = high and downgrade one level in tests/fixtures."""
+def _cap_isolated(severity: Severity, rel: str, *, extra_lower_ctx: bool = False) -> Severity:
+    """Enforce isolated max severity = high and downgrade one level in test/fixture (or docs/i18n) contexts."""
     sev: Severity = "high" if severity == "critical" else severity
-    if _is_test_or_fixture(rel):
+    if _is_test_or_fixture(rel) or (extra_lower_ctx and _is_lower_context(rel)):
         sev = lower_severity(sev)
     return sev
 
@@ -524,7 +542,7 @@ def _scan_unicode(rel: str, text: str) -> list[ScanFinding]:
                     findings.append(
                         ScanFinding(
                             id="UNICODE-HOMOGLYPH",
-                            severity=_cap_isolated("medium", rel),
+                            severity=_cap_isolated("medium", rel, extra_lower_ctx=True),
                             category="unicode",
                             file=rel,
                             line=line_idx,
@@ -779,32 +797,13 @@ def scan_directory(
             if ".github/workflows/" in rel and suffix in (".yml", ".yaml"):
                 findings.extend(_scan_github_workflow(rel, text))
 
-            # Download & execute
-            for rule_id, pat, msg in _DOWNLOAD_EXEC_PATTERNS:
-                m = pat.search(text)
-                if m:
-                    line_no = text.count("\n", 0, m.start()) + 1
-                    sev: Severity = "info" if is_doc else _cap_isolated("high", rel)
-                    findings.append(
-                        ScanFinding(
-                            id=rule_id,
-                            severity=sev,
-                            category="download_exec",
-                            file=rel,
-                            line=line_no,
-                            message=msg,
-                            excerpt=_excerpt(m.group(0)),
-                        )
-                    )
-                    if not is_doc and not is_test:
-                        file_has_download_exec = True
-                        repo_has_download_exec = True
-
             # Obfuscation (excluded for lockfiles, *.svg, data: URIs, .ipynb outputs, *.map, dist/build/vendor)
+            file_has_obfuscation = False
             if not _is_obfuscation_excluded(rel) and not is_doc:
                 sanitized = _DATA_URI_RE.sub("", text)
                 m_eval = _EVAL_DECODED_RE.search(sanitized)
                 if m_eval:
+                    file_has_obfuscation = True
                     line_no = sanitized.count("\n", 0, m_eval.start()) + 1
                     findings.append(
                         ScanFinding(
@@ -824,11 +823,12 @@ def scan_directory(
                     m_hex = _OBFUSCATION_HEX_RE.search(sanitized) if not m_b64 else None
                     hit = m_b64 or m_hex
                     if hit:
+                        file_has_obfuscation = True
                         line_no = sanitized.count("\n", 0, hit.start()) + 1
                         findings.append(
                             ScanFinding(
                                 id="OBFUSC-BLOB",
-                                severity=_cap_isolated("medium", rel),
+                                severity=_cap_isolated("medium", rel, extra_lower_ctx=True),
                                 category="obfuscation",
                                 file=rel,
                                 line=line_no,
@@ -838,6 +838,36 @@ def scan_directory(
                         )
                         if not is_test:
                             repo_has_obfuscation = True
+
+            # Download & execute
+            for rule_id, pat, msg in _DOWNLOAD_EXEC_PATTERNS:
+                m = pat.search(text)
+                if m:
+                    line_no = text.count("\n", 0, m.start()) + 1
+                    if is_doc:
+                        sev: Severity = "info"
+                    elif (
+                        rule_id == "EXEC-CURL-PIPE"
+                        and _is_project_install_script(rel)
+                        and not file_has_obfuscation
+                    ):
+                        sev = _cap_isolated("medium", rel)
+                    else:
+                        sev = _cap_isolated("high", rel)
+                    findings.append(
+                        ScanFinding(
+                            id=rule_id,
+                            severity=sev,
+                            category="download_exec",
+                            file=rel,
+                            line=line_no,
+                            message=msg,
+                            excerpt=_excerpt(m.group(0)),
+                        )
+                    )
+                    if not is_doc and not is_test:
+                        file_has_download_exec = True
+                        repo_has_download_exec = True
 
             # Credential theft indicators (non-doc)
             if not is_doc:

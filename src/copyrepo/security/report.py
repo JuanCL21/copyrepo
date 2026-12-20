@@ -25,16 +25,24 @@ _SEVERITY_POINTS: dict[str, int] = {
 _DISCLAIMER = "El análisis estático no garantiza que el código sea seguro."
 
 
-def compute_risk_score(findings: list[ScanFinding]) -> tuple[int, Verdict]:
-    """Deterministically compute 0-100 risk score and verdict from findings.
+HYGIENE_CATEGORIES = frozenset({"github_actions", "binary"})
 
-    Each distinct rule ID contributes its weight once (taking its highest observed severity)
-    so large legitimate monorepos do not inflate into 'Peligroso' from repeated isolated
-    medium/low signals. Any 'critical' combination always produces 'Peligroso'.
+
+def is_hygiene_finding(finding: ScanFinding) -> bool:
+    """Return True if a finding belongs to the 'Higiene de seguridad' axis (no score/verdict)."""
+    return finding.category in HYGIENE_CATEGORIES or finding.id.startswith("GHA-") or finding.id == "BINARY-ARTIFACT"
+
+
+def compute_risk_score(findings: list[ScanFinding]) -> tuple[int, Verdict]:
+    """Deterministically compute 0-100 risk score and verdict from malware-signal findings only.
+
+    Each distinct rule ID contributes its weight once (taking its highest observed severity);
+    repeated occurrences only add detail. Hygiene findings (GHA-*, binaries) never affect score.
     """
-    has_critical = any(f.severity == "critical" for f in findings)
+    malware = [f for f in findings if not is_hygiene_finding(f)]
+    has_critical = any(f.severity == "critical" for f in malware)
     best_by_rule: dict[str, str] = {}
-    for f in findings:
+    for f in malware:
         prev = best_by_rule.get(f.id)
         if prev is None or SEVERITY_RANK.get(f.severity, 0) > SEVERITY_RANK.get(prev, 0):
             best_by_rule[f.id] = f.severity
@@ -60,18 +68,22 @@ def build_scan_report(
     engines: list[EngineStatus],
     warnings: list[str] | None = None,
 ) -> ScanReport:
-    """Assemble and deterministically sort a ScanReport."""
-    ordered = sorted(
-        findings,
-        key=lambda f: (-SEVERITY_RANK.get(f.severity, 0), f.id, f.file, f.line),
+    """Assemble and deterministically sort a two-axis ScanReport (malware vs hygiene)."""
+    sort_key = lambda f: (-SEVERITY_RANK.get(f.severity, 0), f.id, f.file, f.line)
+    malware_findings = sorted(
+        (f for f in findings if not is_hygiene_finding(f)), key=sort_key
     )
-    risk_score, verdict = compute_risk_score(ordered)
+    hygiene_findings = sorted(
+        (f for f in findings if is_hygiene_finding(f)), key=sort_key
+    )
+    risk_score, verdict = compute_risk_score(malware_findings)
     return ScanReport(
         target=target,
         risk_score=risk_score,
         verdict=verdict,
         files_scanned=files_scanned,
-        findings=ordered,
+        findings=malware_findings,
+        hygiene_findings=hygiene_findings,
         binaries=binaries,
         skill_domains=skill_domains,
         engines=engines,
@@ -89,7 +101,8 @@ def format_scan_human(report: ScanReport) -> str:
     lines: list[str] = [
         f"# CopyRepo Security Scan — {report.target.full_name}",
         f"- Commit: `{sha_short}` | Archivos escaneados: `{report.files_scanned}`",
-        f"- Riesgo: **{report.risk_score}/100** | Veredicto: **{report.verdict}**",
+        f"- Señales de malware: **{report.risk_score}/100** | Veredicto: **{report.verdict}**",
+        f"- Higiene de seguridad: `{len(report.hygiene_findings)}` ítem(s) (sin puntaje)",
     ]
     ran = [e.name for e in report.engines if e.status == "ran"]
     skipped = [f"{e.name} ({e.detail})" for e in report.engines if e.status != "ran"]
@@ -100,7 +113,7 @@ def format_scan_human(report: ScanReport) -> str:
     lines.append("")
 
     if report.findings:
-        lines.append(f"## Hallazgos ({len(report.findings)})")
+        lines.append(f"## Señales de malware ({len(report.findings)})")
         for f in report.findings[:40]:
             lines.append(
                 f"- [{f.severity.upper()}] `{f.id}` — `{f.file}:{f.line}` — {f.message}"
@@ -108,7 +121,17 @@ def format_scan_human(report: ScanReport) -> str:
         if len(report.findings) > 40:
             lines.append(f"- … (+{len(report.findings) - 40} hallazgos más)")
     else:
-        lines.append("## Hallazgos\n- Sin señales detectadas por las reglas estáticas.")
+        lines.append("## Señales de malware\n- Sin señales detectadas por las reglas estáticas.")
+
+    if report.hygiene_findings:
+        lines.append("")
+        lines.append(f"## Higiene de seguridad ({len(report.hygiene_findings)})")
+        for f in report.hygiene_findings[:30]:
+            lines.append(
+                f"- [{f.severity.upper()}] `{f.id}` — `{f.file}:{f.line}` — {f.message}"
+            )
+        if len(report.hygiene_findings) > 30:
+            lines.append(f"- … (+{len(report.hygiene_findings) - 30} ítems más)")
 
     if report.binaries:
         lines.append("")
@@ -133,14 +156,15 @@ def format_scan_compact(report: ScanReport, max_chars: int = 1800) -> str:
 
     header = (
         f"Scan {report.target.full_name}@{sha_short} | "
-        f"Risk {report.risk_score}/100 ({report.verdict}) | "
+        f"Malware {report.risk_score}/100 ({report.verdict}) | "
+        f"Higiene: {len(report.hygiene_findings)} | "
         f"Files: {report.files_scanned} | Engines: {ran} (skip: {skip})"
     )
     footer = f"Nota: {report.disclaimer}"
 
     lines = [header]
     if not report.findings:
-        lines.append("Hallazgos: ninguno")
+        lines.append("Señales de malware: ninguna")
     else:
         lines.append("|Sev|ID|File|")
         lines.append("|---|---|---|")

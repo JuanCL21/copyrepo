@@ -74,6 +74,7 @@ class ScanReport(BaseModel):
     verdict: Verdict
     files_scanned: int = Field(default=0, ge=0)
     findings: list[ScanFinding] = Field(default_factory=list)
+    hygiene_findings: list[ScanFinding] = Field(default_factory=list)
     binaries: list[BinaryArtifact] = Field(default_factory=list)
     skill_domains: list[str] = Field(default_factory=list)
     engines: list[EngineStatus] = Field(default_factory=list)
