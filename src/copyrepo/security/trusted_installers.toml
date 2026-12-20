@@ -1,0 +1,14 @@
+# Dominios de instaladores oficiales conocidos para degradar curl|sh / wget|sh / iwr|iex a severidad "low".
+# El propio repositorio tambien se confia automaticamente en raw.githubusercontent.com/<owner>/...
+domains = [
+    "astral.sh",
+    "sh.rustup.rs",
+    "get.docker.com",
+    "deno.land",
+    "bun.sh",
+    "brew.sh",
+    "raw.githubusercontent.com/Homebrew/",
+    "deb.nodesource.com",
+    "rpm.nodesource.com",
+    "nodesource.com",
+]

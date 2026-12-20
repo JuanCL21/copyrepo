@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import tomllib
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,24 @@ LOWER_CONTEXT_DIRS = TEST_FIXTURE_DIRS | frozenset({"locales", "i18n", "docs"})
 SKIP_OBFUSCATION_DIRS = frozenset({"dist", "build", "vendor", "node_modules", ".git"})
 
 _MAX_EXCERPT = 120
+_TRUSTED_INSTALLERS_PATH = Path(__file__).with_name("trusted_installers.toml")
+
+
+def _load_trusted_installer_domains() -> tuple[str, ...]:
+    try:
+        raw = tomllib.loads(_TRUSTED_INSTALLERS_PATH.read_text(encoding="utf-8"))
+        domains = raw.get("domains", [])
+        return tuple(str(d).strip().lower() for d in domains if str(d).strip())
+    except (OSError, tomllib.TOMLDecodeError):
+        return ()
+
+
+TRUSTED_INSTALLER_DOMAINS: tuple[str, ...] = _load_trusted_installer_domains()
+
+_HOOK_SCRIPT_REF_RE = re.compile(
+    r"(?:^|[\s'\"])((?:\./)?[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*\.(?:js|mjs|cjs|py|sh|bash|ps1|bat|cmd))\b",
+    re.I,
+)
 
 # ── Compiled Regex Rules ──────────────────────────────────────────────────────
 
@@ -289,6 +308,62 @@ def _read_text_for_scan(path: Path, rel: str) -> str | None:
     return text
 
 
+def _is_trusted_installer_command(matched: str, repo_owner: str | None) -> bool:
+    """Return True if every http(s) URL in a download-and-exec match points to a trusted installer."""
+    urls = list(_URL_RE.finditer(matched))
+    if not urls:
+        return False
+    owner_prefix = f"raw.githubusercontent.com/{repo_owner.lower()}/" if repo_owner else None
+    for m in urls:
+        full_url = m.group(0)
+        parsed = urlparse(full_url)
+        host = (parsed.hostname or "").lower()
+        host_and_path = f"{host}{parsed.path}".lower()
+        trusted = False
+        if owner_prefix and host_and_path.startswith(owner_prefix):
+            trusted = True
+        else:
+            for entry in TRUSTED_INSTALLER_DOMAINS:
+                if "/" in entry:
+                    if host_and_path.startswith(entry):
+                        trusted = True
+                        break
+                elif host == entry or host.endswith(f".{entry}"):
+                    trusted = True
+                    break
+        if not trusted:
+            return False
+    return True
+
+
+def _is_emoji_related(ch: str) -> bool:
+    cp = ord(ch)
+    return (
+        cp == 0xFE0F
+        or cp == 0x20E3
+        or 0x2300 <= cp <= 0x23FF
+        or 0x2600 <= cp <= 0x27BF
+        or 0x2B00 <= cp <= 0x2BFF
+        or 0x1F000 <= cp <= 0x1FAFF
+    )
+
+
+def _has_non_emoji_invisible(line: str, *, line_idx: int) -> bool:
+    start = 1 if line_idx == 1 and line.startswith("\ufeff") else 0
+    length = len(line)
+    for i in range(start, length):
+        ch = line[i]
+        if ch not in _INVISIBLE_CHARS:
+            continue
+        if ch == "\u200d":
+            prev_emoji = i > 0 and _is_emoji_related(line[i - 1])
+            next_emoji = (i + 1 < length) and _is_emoji_related(line[i + 1])
+            if prev_emoji or next_emoji:
+                continue
+        return True
+    return False
+
+
 def _cap_isolated(severity: Severity, rel: str, *, extra_lower_ctx: bool = False) -> Severity:
     """Enforce isolated max severity = high and downgrade one level in test/fixture (or docs/i18n) contexts."""
     sev: Severity = "high" if severity == "critical" else severity
@@ -352,6 +427,27 @@ def _scan_setup_py_ast(rel: str, text: str) -> tuple[list[ScanFinding], bool]:
             return f"{parent}.{node.attr}" if parent else node.attr
         return ""
 
+    # Only treat setup.py as a packaging install script if it imports setuptools/distutils AND calls setup()
+    imports_packaging = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root_mod = alias.name.split(".")[0]
+                if root_mod in ("setuptools", "distutils"):
+                    imports_packaging = True
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            root_mod = node.module.split(".")[0]
+            if root_mod in ("setuptools", "distutils"):
+                imports_packaging = True
+
+    calls_setup = any(
+        isinstance(node, ast.Call)
+        and _call_name(node.func) in ("setup", "setuptools.setup", "distutils.core.setup")
+        for node in ast.walk(tree)
+    )
+    if not (imports_packaging and calls_setup):
+        return findings, False
+
     # Module-level calls (executed immediately during install)
     for node in tree.body:
         for sub in ast.walk(node):
@@ -388,22 +484,28 @@ def _scan_setup_py_ast(rel: str, text: str) -> tuple[list[ScanFinding], bool]:
     return findings, has_hook
 
 
-def _scan_package_json(rel: str, text: str) -> tuple[list[ScanFinding], bool]:
+def _scan_package_json(rel: str, text: str) -> tuple[list[ScanFinding], bool, list[str]]:
     findings: list[ScanFinding] = []
     has_hook = False
+    hook_refs: list[str] = []
     try:
         data: Any = json.loads(text)
     except ValueError:
-        return findings, False
+        return findings, False, hook_refs
     if not isinstance(data, dict):
-        return findings, False
+        return findings, False, hook_refs
     scripts = data.get("scripts")
     if not isinstance(scripts, dict):
-        return findings, False
+        return findings, False, hook_refs
+    parent = Path(rel).parent
     for key in _HOOK_KEYS:
         val = scripts.get(key)
         if isinstance(val, str) and val.strip():
             has_hook = True
+            for m_ref in _HOOK_SCRIPT_REF_RE.finditer(val):
+                raw_ref = m_ref.group(1).lstrip("./")
+                resolved_ref = (parent / raw_ref).as_posix() if str(parent) != "." else raw_ref
+                hook_refs.append(resolved_ref.replace("\\", "/"))
             sev: Severity = "high" if _HOOK_RISKY_RE.search(val) else "low"
             findings.append(
                 ScanFinding(
@@ -416,7 +518,7 @@ def _scan_package_json(rel: str, text: str) -> tuple[list[ScanFinding], bool]:
                     excerpt=_excerpt(val),
                 )
             )
-    return findings, has_hook
+    return findings, has_hook, hook_refs
 
 
 def _scan_github_workflow(rel: str, text: str) -> list[ScanFinding]:
@@ -506,28 +608,25 @@ def _scan_unicode(rel: str, text: str) -> list[ScanFinding]:
     seen_homoglyph = False
 
     for line_idx, line in enumerate(text.splitlines(), start=1):
-        if not seen_invisible and any(ch in _INVISIBLE_CHARS for ch in line):
-            # Ignore a single leading BOM on line 1
-            check = line[1:] if line_idx == 1 and line.startswith("\ufeff") else line
-            if any(ch in _INVISIBLE_CHARS for ch in check):
-                seen_invisible = True
-                findings.append(
-                    ScanFinding(
-                        id="UNICODE-INVISIBLE",
-                        severity=_cap_isolated("medium", rel),
-                        category="unicode",
-                        file=rel,
-                        line=line_idx,
-                        message="Caracteres Unicode invisibles o de ancho cero detectados.",
-                        excerpt=_excerpt(repr(line)),
-                    )
+        if not seen_invisible and _has_non_emoji_invisible(line, line_idx=line_idx):
+            seen_invisible = True
+            findings.append(
+                ScanFinding(
+                    id="UNICODE-INVISIBLE",
+                    severity=_cap_isolated("medium", rel),
+                    category="unicode",
+                    file=rel,
+                    line=line_idx,
+                    message="Caracteres Unicode invisibles o de ancho cero detectados.",
+                    excerpt=_excerpt(repr(line)),
                 )
+            )
         if not seen_bidi and any(ch in _BIDI_CHARS for ch in line):
             seen_bidi = True
             findings.append(
                 ScanFinding(
                     id="UNICODE-BIDI",
-                    severity=_cap_isolated("high", rel),
+                    severity="high",
                     category="unicode",
                     file=rel,
                     line=line_idx,
@@ -704,6 +803,8 @@ def _scan_skill_md(
 
 def scan_directory(
     scan_root: Path,
+    *,
+    repo_owner: str | None = None,
 ) -> tuple[list[ScanFinding], list[BinaryArtifact], list[str], int]:
     """Run all deterministic static rules over *scan_root*.
 
@@ -714,9 +815,8 @@ def scan_directory(
     skill_domains: set[str] = set()
     files_scanned = 0
 
-    repo_has_install_hook = False
-    repo_has_download_exec = False
-    repo_has_obfuscation = False
+    file_flags: dict[str, dict[str, Any]] = {}
+    hook_invocations: list[tuple[str, str, bool]] = []
 
     for root, dirs, files in os.walk(scan_root):
         dirs[:] = sorted(d for d in dirs if d != ".git")
@@ -763,6 +863,7 @@ def scan_directory(
             is_doc = _is_doc_file(rel)
             is_test = _is_test_or_fixture(rel)
 
+            file_has_install_hook = False
             file_has_cred_read = False
             file_has_net_send = bool(_NETWORK_SEND_RE.search(text))
             file_has_persistence = False
@@ -770,17 +871,19 @@ def scan_directory(
 
             # Install hooks
             if fname == "package.json" and not is_test:
-                hf, has_h = _scan_package_json(rel, text)
+                hf, has_h, hook_refs = _scan_package_json(rel, text)
                 findings.extend(hf)
                 if has_h:
-                    repo_has_install_hook = True
+                    file_has_install_hook = True
+                    for href in hook_refs:
+                        hook_invocations.append((rel, href, is_test))
             elif fname == "setup.py" and not is_test:
                 hf, has_h = _scan_setup_py_ast(rel, text)
                 findings.extend(hf)
                 if has_h:
-                    repo_has_install_hook = True
+                    file_has_install_hook = True
             elif fname == "binding.gyp" and not is_test:
-                repo_has_install_hook = True
+                file_has_install_hook = True
                 findings.append(
                     ScanFinding(
                         id="HOOK-BINDING-GYP",
@@ -797,7 +900,7 @@ def scan_directory(
             if ".github/workflows/" in rel and suffix in (".yml", ".yaml"):
                 findings.extend(_scan_github_workflow(rel, text))
 
-            # Obfuscation (excluded for lockfiles, *.svg, data: URIs, .ipynb outputs, *.map, dist/build/vendor)
+            # Obfuscation (excluded for lockfiles, *.svg, data: URIs, URLs for blobs, .ipynb outputs, *.map, dist/build/vendor)
             file_has_obfuscation = False
             if not _is_obfuscation_excluded(rel) and not is_doc:
                 sanitized = _DATA_URI_RE.sub("", text)
@@ -816,15 +919,14 @@ def scan_directory(
                             excerpt=_excerpt(m_eval.group(0)),
                         )
                     )
-                    if not is_test:
-                        repo_has_obfuscation = True
                 else:
-                    m_b64 = _OBFUSCATION_B64_RE.search(sanitized)
-                    m_hex = _OBFUSCATION_HEX_RE.search(sanitized) if not m_b64 else None
+                    blob_text = _URL_RE.sub("", sanitized)
+                    m_b64 = _OBFUSCATION_B64_RE.search(blob_text)
+                    m_hex = _OBFUSCATION_HEX_RE.search(blob_text) if not m_b64 else None
                     hit = m_b64 or m_hex
                     if hit:
                         file_has_obfuscation = True
-                        line_no = sanitized.count("\n", 0, hit.start()) + 1
+                        line_no = blob_text.count("\n", 0, hit.start()) + 1
                         findings.append(
                             ScanFinding(
                                 id="OBFUSC-BLOB",
@@ -836,16 +938,21 @@ def scan_directory(
                                 excerpt=_excerpt(hit.group(0)[:60] + "…"),
                             )
                         )
-                        if not is_test:
-                            repo_has_obfuscation = True
 
             # Download & execute
             for rule_id, pat, msg in _DOWNLOAD_EXEC_PATTERNS:
                 m = pat.search(text)
                 if m:
                     line_no = text.count("\n", 0, m.start()) + 1
+                    matched_str = m.group(0)
+                    is_trusted_inst = (
+                        rule_id in ("EXEC-CURL-PIPE", "EXEC-WGET-PIPE", "EXEC-IWR-IEX")
+                        and _is_trusted_installer_command(matched_str, repo_owner)
+                    )
                     if is_doc:
                         sev: Severity = "info"
+                    elif is_trusted_inst:
+                        sev = _cap_isolated("low", rel)
                     elif (
                         rule_id == "EXEC-CURL-PIPE"
                         and _is_project_install_script(rel)
@@ -862,24 +969,25 @@ def scan_directory(
                             file=rel,
                             line=line_no,
                             message=msg,
-                            excerpt=_excerpt(m.group(0)),
+                            excerpt=_excerpt(matched_str),
                         )
                     )
-                    if not is_doc and not is_test:
+                    if not is_doc and not is_test and not is_trusted_inst:
                         file_has_download_exec = True
-                        repo_has_download_exec = True
 
-            # Credential theft indicators (non-doc)
+            # Credential theft indicators (non-doc); downgraded 2 levels inside tests/
             if not is_doc:
                 for rule_id, pat, msg in _CRED_PATTERNS:
                     m = pat.search(text)
                     if m:
                         line_no = text.count("\n", 0, m.start()) + 1
                         sev_c: Severity = "medium" if rule_id == "CRED-ENV-SECRET" else "high"
+                        if is_test:
+                            sev_c = lower_severity(lower_severity(sev_c))
                         findings.append(
                             ScanFinding(
                                 id=rule_id,
-                                severity=_cap_isolated(sev_c, rel),
+                                severity=sev_c,
                                 category="credential_theft",
                                 file=rel,
                                 line=line_no,
@@ -908,7 +1016,7 @@ def scan_directory(
                         )
                     )
 
-            # Persistence (non-doc)
+            # Persistence (non-doc) — standalone is low (legitimate capability like autostart)
             if not is_doc:
                 for rule_id, pat, msg in _PERSISTENCE_PATTERNS:
                     m = pat.search(text)
@@ -917,7 +1025,7 @@ def scan_directory(
                         findings.append(
                             ScanFinding(
                                 id=rule_id,
-                                severity=_cap_isolated("medium", rel),
+                                severity=_cap_isolated("low", rel),
                                 category="persistence",
                                 file=rel,
                                 line=line_no,
@@ -936,7 +1044,13 @@ def scan_directory(
                 findings.extend(sf)
                 skill_domains.update(sdoms)
 
-            # Same-file CRITICAL combination rules (downgraded to high inside tests/fixtures)
+            # Record per-file flags for explicit hook -> target combo check
+            file_flags[rel] = {
+                "download_exec": file_has_download_exec,
+                "obfuscation": file_has_obfuscation,
+            }
+
+            # Same-file CRITICAL combination rules (never repo-wide)
             if file_has_cred_read and file_has_net_send and not is_doc:
                 findings.append(
                     ScanFinding(
@@ -949,7 +1063,7 @@ def scan_directory(
                         excerpt=rel,
                     )
                 )
-            if file_has_persistence and file_has_download_exec and not is_doc:
+            if file_has_persistence and (file_has_download_exec or file_has_obfuscation) and not is_doc:
                 findings.append(
                     ScanFinding(
                         id="COMBO-PERSIST-DOWNLOAD",
@@ -957,23 +1071,44 @@ def scan_directory(
                         category="combination",
                         file=rel,
                         line=1,
-                        message="Combinación crítica: mecanismo de persistencia junto a descarga y ejecución.",
+                        message="Combinación crítica: persistencia junto a descarga/ejecución u ofuscación en el mismo archivo.",
+                        excerpt=rel,
+                    )
+                )
+            if file_has_install_hook and (file_has_download_exec or file_has_obfuscation) and not is_doc:
+                findings.append(
+                    ScanFinding(
+                        id="COMBO-HOOK-EXEC",
+                        severity="high" if is_test else "critical",
+                        category="combination",
+                        file=rel,
+                        line=1,
+                        message="Combinación crítica: hook de instalación junto a descarga/ejecución u ofuscación en el mismo archivo.",
                         excerpt=rel,
                     )
                 )
 
-    # Cross-repo CRITICAL combination: install hook + download/exec or obfuscation
-    if repo_has_install_hook and (repo_has_download_exec or repo_has_obfuscation):
-        findings.append(
-            ScanFinding(
-                id="COMBO-HOOK-EXEC",
-                severity="critical",
-                category="combination",
-                file=".",
-                line=1,
-                message="Combinación crítica: hook de instalación junto a descarga/ejecución u ofuscación.",
-                excerpt="install_hook + download_exec/obfuscation",
+    # Explicit hook -> invoked local file CRITICAL combination (never repo-level file=".")
+    seen_hook_combos: set[tuple[str, str]] = set()
+    for hook_rel, target_rel, hook_is_test in hook_invocations:
+        t_flags = file_flags.get(target_rel)
+        if not t_flags:
+            continue
+        if t_flags["download_exec"] or t_flags["obfuscation"]:
+            key = (hook_rel, target_rel)
+            if key in seen_hook_combos:
+                continue
+            seen_hook_combos.add(key)
+            findings.append(
+                ScanFinding(
+                    id="COMBO-HOOK-EXEC",
+                    severity="high" if hook_is_test else "critical",
+                    category="combination",
+                    file=hook_rel,
+                    line=1,
+                    message=f"Combinación crítica: hook de instalación invoca {target_rel} con descarga/ejecución u ofuscación.",
+                    excerpt=f"{hook_rel} -> {target_rel}",
+                )
             )
-        )
 
     return findings, binaries, sorted(skill_domains)[:25], files_scanned

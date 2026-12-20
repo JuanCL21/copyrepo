@@ -87,7 +87,7 @@ async def scan_repository_async(
         scan_root = resolve_scan_root(q_root, target)
 
         findings, binaries, skill_domains, files_scanned = await asyncio.to_thread(
-            scan_directory, scan_root
+            scan_directory, scan_root, repo_owner=target.owner
         )
         engines: list[EngineStatus] = [
             EngineStatus(
